@@ -48,6 +48,21 @@ def _render_vtt(segments: list[Segment]) -> str:
     return "WEBVTT\n\n" + "\n\n".join(blocks)
 
 
+def segment_fields(segment: Segment) -> dict[str, int | float | str]:
+    """One segment as the JSON format writes it.
+
+    Public because --serve answers with the same objects, and a second copy of
+    these four keys is a second copy that can drift: a script reading both outputs
+    would find `start` rounded in one and not in the other.
+    """
+    return {
+        "index": segment.index,
+        "start": round(segment.start, 3),
+        "end": round(segment.end, 3),
+        "text": segment.text,
+    }
+
+
 def _render_json(segments: list[Segment]) -> str:
     """A stable structure for anyone consuming sbobina from a script.
 
@@ -58,9 +73,7 @@ def _render_json(segments: list[Segment]) -> str:
     """
     payload = {
         "text": " ".join(segment.text for segment in segments),
-        "segments": [
-            {"index": s.index, "start": round(s.start, 3), "end": round(s.end, 3), "text": s.text} for s in segments
-        ],
+        "segments": [segment_fields(segment) for segment in segments],
     }
     return json.dumps(payload, ensure_ascii=False, indent=2)
 

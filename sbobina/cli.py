@@ -1,19 +1,26 @@
 """The only module that prints. Everything else returns data."""
 
 import io
+import signal
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TextIO
 
 import rich_click as click
+
+# From click itself, not from the rich_click imported as `click` above: rich_click
+# re-exports most of click under its own name, but not this enum.
+from click.core import ParameterSource
 from rich.console import Console
 from rich.progress import BarColumn, Progress, TaskProgressColumn, TextColumn, TimeElapsedColumn
 
 from sbobina import backend as backend_module
 from sbobina import formats
+from sbobina import serve as serve_module
 from sbobina.config import CPU_BATCH_SIZE, DEFAULT_GPU_BATCH_SIZE, DEFAULT_MODEL, LOG_DIR, MODELS
 from sbobina.log import log, setup_logging
-from sbobina.transcribe import Decoded, Finished, Options, Segment, Started, transcribe
+from sbobina.transcribe import Decoded, Engine, Finished, Options, Segment, Started, load, transcribe
 
 
 # On stderr, not stdout: with `-o -` the transcription goes to stdout to be piped,
@@ -198,6 +205,117 @@ def _report(result: RunResult, destination: Path | None) -> None:
     console.print(f"[green]done[/] {len(result.segments)} segments in {result.elapsed:.0f}s{speed} → [bold]{where}[/]")
 
 
+def _refuse_alongside_serve(
+    context: click.RichContext, *, audio: Path | None, output: str | None, language: str | None, check: bool
+) -> None:
+    """Stop at the options that describe a run --serve is not.
+
+    --serve takes each file and its language from stdin and answers on stdout, so
+    a file argument, a destination, a format or a language on the command line
+    could only be ignored — and an option ignored without a word is the trap
+    `Options(device="cpu")` once was. --lang in particular is refused rather than
+    kept as a default for requests that name no language: `"language": null`
+    already means "detect", and a default would give it a second meaning that
+    depends on how the server happened to be started.
+    """
+    # -f has a default, so its value cannot tell `-f txt` from no -f at all. Where
+    # the value came from can.
+    given = {
+        "AUDIO": audio is not None,
+        "--output": output is not None,
+        "--format": context.get_parameter_source("output_format") is not ParameterSource.DEFAULT,
+        "--lang": language is not None,
+        "--check": check,
+    }
+    conflicts = [name for name, present in given.items() if present]
+    if conflicts:
+        _fail(f"--serve reads each file and its language from stdin and answers on stdout: drop {', '.join(conflicts)}")
+
+
+def _die_on_signals() -> None:
+    """Let SIGTERM and SIGINT end --serve on the spot, mid-transcription included.
+
+    Python turns SIGINT into a KeyboardInterrupt, and a Python-level handler only
+    runs between two bytecodes: during a call into C, which is where a server
+    spends its time (CTranslate2 decoding a window), the signal waits for the call
+    to return — the signal module documents exactly this. The default action ends
+    the process at once, and nothing is lost by it: every reply has already gone
+    out flushed, and the model's VRAM goes back to the driver with the process.
+    SIGTERM is at the default already unless a library has changed it; setting it
+    here makes that independent of the libraries.
+    """
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(signum, signal.SIG_DFL)
+
+
+def _reply(replies: TextIO, line: str) -> None:
+    """One protocol line, flushed: the client is blocked until it arrives."""
+    replies.write(line + "\n")
+    replies.flush()
+
+
+def _answer(engine: Engine, line: str) -> str:
+    """The reply to one request line. It does not raise: one bad window must not end the call."""
+    try:
+        request = serve_module.parse_request(line)
+    except serve_module.BadRequestError as exc:
+        log.warning("bad request", error=str(exc))
+        return serve_module.error_line(str(exc))
+
+    try:
+        events = engine.transcribe(request.audio, request.language)
+        segments = [event.segment for event in events if isinstance(event, Decoded)]
+    except Exception as exc:
+        # The one-shot path's boundary, one file wide: a file ffmpeg cannot open,
+        # a language code Whisper does not know, a CUDA out of memory. The
+        # traceback goes to the log, the reply carries the reason, and the next
+        # request still finds the model loaded.
+        log.exception("transcription failed", audio=str(request.audio))
+        return serve_module.error_line(_reason(exc))
+    return serve_module.segments_line(segments)
+
+
+def _serve(options: Options, device: str, compute_type: str) -> None:
+    """--serve: load the model once, then one reply per request line until stdin closes.
+
+    A failure to load is told both ways: as the not-ready line, for the program
+    waiting on stdout, and as the usual error line on stderr, for a person who
+    started the server by hand.
+    """
+    _die_on_signals()
+    for stream in (sys.stdin, sys.stdout):
+        # The reason _write gives: on Windows a redirected stream falls back to
+        # the ANSI code page, and here both directions carry paths and transcripts.
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8")
+
+    # stdout belongs to the protocol, so everything else that writes through
+    # sys.stdout goes to stderr for as long as the server runs. Not hypothetical:
+    # structlog before configure() prints to stdout, and a test that skipped
+    # setup_logging got its log lines interleaved with the replies, each one a
+    # line the client would fail to parse as JSON.
+    replies = sys.stdout
+    sys.stdout = sys.stderr
+
+    try:
+        resolved = backend_module.resolve(device, compute_type)
+        _describe(resolved)
+        engine = load(options, resolved)
+    except Exception as exc:
+        # Best-effort boundary, as in the one-shot path: a compute type the card
+        # does not have, an unknown model, a download that fails, VRAM that is not there.
+        log.exception("serve could not load the model", model=options.model)
+        _reply(replies, serve_module.not_ready_line(_reason(exc)))
+        _fail(f"{_reason(exc)}  [dim](details in {LOG_DIR / 'sbobina.log'})[/]")
+        return
+
+    _reply(replies, serve_module.ready_line(resolved, engine.repo))
+    log.info("serving", repo=engine.repo, device=resolved.device, compute_type=resolved.compute_type)
+    for line in sys.stdin:
+        _reply(replies, _answer(engine, line))
+    log.info("stdin closed, serve done")
+
+
 @click.command()
 @click.argument("audio", type=click.Path(exists=True, dir_okay=False, path_type=Path), required=False)
 @click.option("-o", "--output", default=None, help=f"Destination file ('{STDOUT}' for stdout).")
@@ -243,6 +361,12 @@ def _report(result: RunResult, destination: Path | None) -> None:
     help="Where to keep downloaded models. Default: the Hugging Face cache.",
 )
 @click.option("--check", is_flag=True, help="Show the detected device and compute type, then exit.")
+@click.option(
+    "--serve",
+    is_flag=True,
+    help="Load the model once, then transcribe one file per JSON line on stdin, answering on stdout. "
+    "AUDIO, -o, -f and -l do not apply. The README has the protocol.",
+)
 # package_name spelled out: `rich_click.version_option` is its own function, not
 # a re-export of click's, so click's frame-walking autodetection lands on
 # `rich_click.decorators` and prints the version of rich-click. The project is
@@ -250,7 +374,11 @@ def _report(result: RunResult, destination: Path | None) -> None:
 # one of them would name a version that does not exist — and that moves on its own
 # whenever `uv lock` updates rich-click.
 @click.version_option(package_name="sbobina")
-def cli(
+@click.pass_context
+# One return per way the command can end, each right after the line that says
+# why; splitting them across helpers would hide the order they are checked in.
+def cli(  # noqa: PLR0911
+    context: click.RichContext,
     audio: Path | None,
     output: str | None,
     output_format: str,
@@ -262,6 +390,7 @@ def cli(
     no_vad: bool,
     model_dir: Path | None,
     check: bool,
+    serve: bool,
 ) -> None:
     """Transcribe an audio or video file with Whisper.
 
@@ -271,8 +400,16 @@ def cli(
         sbobina lecture.mp4 -l en -f srt
 
         sbobina interview.wav -o - | pbcopy
+
+        sbobina --serve --batch-size 1
     """
     setup_logging(LOG_DIR)
+
+    if serve:
+        _refuse_alongside_serve(context, audio=audio, output=output, language=language, check=check)
+        options = Options(model=model, batch_size=batch_size, vad=not no_vad, model_dir=model_dir)
+        _serve(options, device, compute_type)
+        return
 
     try:
         resolved = backend_module.resolve(device, compute_type)

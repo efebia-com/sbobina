@@ -6,13 +6,21 @@ pass before the last one: returning only the final result would leave the CLI
 with nothing to show for all that time. This way the CLI receives every segment
 as soon as it exists and can draw a real progress bar, anchored to the audio
 duration.
+
+Loading the model and transcribing with it are two steps, because they cost
+different amounts and some callers want the second without the first. `load()`
+returns an Engine holding the model, and the engine transcribes as many files as
+it is handed. The one-shot command loads, transcribes one file and exits;
+`--serve` loads once and then transcribes a phone call window after window, where
+paying the load again for every few seconds of audio would leave the text half a
+minute behind the voice.
 """
 
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypeAlias
+from typing import Protocol, TypeAlias
 
 from sbobina import backend as backend_module
 from sbobina.config import CPU_BATCH_SIZE, DEFAULT_GPU_BATCH_SIZE, DEFAULT_MODEL, MODELS
@@ -116,8 +124,82 @@ def resolve_batch_size(requested: int | None, device: str, *, vad: bool) -> int:
     return DEFAULT_GPU_BATCH_SIZE if device == backend_module.DEVICE_CUDA else CPU_BATCH_SIZE
 
 
-def transcribe(audio: Path, options: Options, resolved: backend_module.Backend) -> Iterator[Event]:
-    """Transcribe *audio*, emitting one event per decoded segment.
+class _Spoken(Protocol):
+    """The three fields of a faster-whisper Segment the engine reads.
+
+    Named structurally because faster-whisper cannot be imported at module level
+    (cuda_libs says why), so its own Segment and TranscriptionInfo cannot be named
+    here. Properties rather than plain attributes so that a read-only implementation,
+    a NamedTuple say, would satisfy them too.
+    """
+
+    @property
+    def start(self) -> float: ...
+    @property
+    def end(self) -> float: ...
+    @property
+    def text(self) -> str: ...
+
+
+class _Heard(Protocol):
+    """The three fields of faster-whisper's TranscriptionInfo the engine reads."""
+
+    @property
+    def language(self) -> str: ...
+    @property
+    def language_probability(self) -> float: ...
+    @property
+    def duration(self) -> float: ...
+
+
+# One file through a loaded model: faster-whisper's own `transcribe`, with every
+# option that stays the same from file to file already bound. Path and language are
+# all that is left, because they are all that a file changes.
+Decode: TypeAlias = Callable[[str, str | None], tuple[Iterable[_Spoken], _Heard]]
+
+
+@dataclass(frozen=True)
+class Engine:
+    """A model already loaded, transcribing as many files as it is handed.
+
+    `repo` is what was loaded, for whoever has to say so: --serve puts it in the line
+    that announces it is ready.
+    """
+
+    repo: str
+    decode: Decode
+
+    def transcribe(self, audio: Path, language: str | None) -> Iterator[Event]:
+        """Transcribe *audio*, emitting one event per decoded segment.
+
+        `language` is per file rather than fixed at load: a server transcribing
+        several calls in a row cannot assume they are all in one language.
+        """
+        started_at = time.monotonic()
+        segments_iter, info = self.decode(str(audio), language)
+
+        yield Started(
+            language=info.language,
+            language_probability=info.language_probability,
+            duration=info.duration,
+        )
+
+        collected: list[Segment] = []
+        for raw in segments_iter:
+            text = raw.text.strip()
+            if not text:
+                continue
+            segment = Segment(index=len(collected) + 1, start=raw.start, end=raw.end, text=text)
+            collected.append(segment)
+            yield Decoded(segment)
+
+        elapsed = time.monotonic() - started_at
+        log.info("transcription complete", segments=len(collected), seconds=round(elapsed, 1))
+        yield Finished(segments=collected, elapsed=elapsed)
+
+
+def load(options: Options, resolved: backend_module.Backend) -> Engine:
+    """Load the model *options* names onto the device *resolved* chose.
 
     The backend arrives already resolved instead of being computed here: the CLI
     shows it to the user before the model download starts, which on a first run is
@@ -132,55 +214,51 @@ def transcribe(audio: Path, options: Options, resolved: backend_module.Backend) 
     batch_size = resolve_batch_size(options.batch_size, resolved.device, vad=options.vad)
     log.info("loading model", repo=repo, device=resolved.device, compute_type=resolved.compute_type)
 
+    loading_since = time.monotonic()
     model = WhisperModel(
         repo,
         device=resolved.device,
         compute_type=resolved.compute_type,
         download_root=str(options.model_dir) if options.model_dir else None,
     )
+    log.info("model loaded", seconds=round(time.monotonic() - loading_since, 1))
 
-    started_at = time.monotonic()
-
-    # `condition_on_previous_text=False` is not negotiable: with True, Whisper
-    # uses the text it has already produced as context, and on a silence or a
-    # patch of dirty audio it enters a loop, repeating the same sentence for
-    # minutes. It is the most visible failure the model can produce, and it costs
-    # some coherence across long-range references — a trade worth making.
-    if batch_size > 1:
-        segments_iter, info = BatchedInferencePipeline(model=model).transcribe(
-            str(audio),
-            batch_size=batch_size,
-            language=options.language,
-            condition_on_previous_text=False,
-            vad_filter=options.vad,
-        )
-    else:
+    def decode(audio: str, language: str | None) -> tuple[Iterable[_Spoken], _Heard]:
+        # `condition_on_previous_text=False` is not negotiable: with True, Whisper
+        # uses the text it has already produced as context, and on a silence or a
+        # patch of dirty audio it enters a loop, repeating the same sentence for
+        # minutes. It is the most visible failure the model can produce, and it costs
+        # some coherence across long-range references — a trade worth making.
+        if batch_size > 1:
+            # A pipeline per file rather than one kept beside the model: it is a
+            # thin wrapper around the model, and the one piece of state it carries
+            # (last_speech_timestamp) belongs to the file being transcribed.
+            return BatchedInferencePipeline(model=model).transcribe(
+                audio,
+                batch_size=batch_size,
+                language=language,
+                condition_on_previous_text=False,
+                vad_filter=options.vad,
+            )
         # The same parameters, repeated rather than collected in a dict and
         # unpacked: faster-whisper is typed, and a heterogeneous `**kwargs` makes
         # it lose every check (ty produced 62 false positives on these two calls).
         # Two extra lines are worth the type checking.
-        segments_iter, info = model.transcribe(
-            str(audio),
-            language=options.language,
+        return model.transcribe(
+            audio,
+            language=language,
             condition_on_previous_text=False,
             vad_filter=options.vad,
         )
 
-    yield Started(
-        language=info.language,
-        language_probability=info.language_probability,
-        duration=info.duration,
-    )
+    return Engine(repo=repo, decode=decode)
 
-    collected: list[Segment] = []
-    for raw in segments_iter:
-        text = raw.text.strip()
-        if not text:
-            continue
-        segment = Segment(index=len(collected) + 1, start=raw.start, end=raw.end, text=text)
-        collected.append(segment)
-        yield Decoded(segment)
 
-    elapsed = time.monotonic() - started_at
-    log.info("transcription complete", segments=len(collected), seconds=round(elapsed, 1))
-    yield Finished(segments=collected, elapsed=elapsed)
+def transcribe(audio: Path, options: Options, resolved: backend_module.Backend) -> Iterator[Event]:
+    """Load the model and transcribe *audio* with it: the one-shot command, whole.
+
+    A generator like the engine's, so that the load itself happens on the first
+    `next()` — inside the CLI's progress bar, which says "loading model" for
+    exactly that wait.
+    """
+    yield from load(options, resolved).transcribe(audio, options.language)
