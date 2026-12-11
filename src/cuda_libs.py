@@ -11,7 +11,7 @@ venv carried `nvidia-cudnn-cu12` and this module preloaded `libcudnn.so.9`. CT2
 4.6.3 (#1949) reimplemented Conv1d in pure CUDA and made cuDNN optional; the
 4.8.2 binaries we lock mention it nowhere, on either platform, which is why
 neither the wheel nor the preload entry is here any more. Going back below CT2
-4.6.3 brings both back together — see the cuda group in pyproject.toml.
+4.6.3 brings both back together — see the nvidia-cublas-cu12 dependency in pyproject.toml.
 
 The `nvidia-cublas-cu12` wheel contains exactly those libraries, and uv installs
 them inside the project venv. The problem is that nobody looks for them there:
@@ -64,7 +64,7 @@ import sysconfig
 from functools import cache
 from pathlib import Path
 
-from sbobina.log import log
+from log import log
 
 
 # The names CTranslate2 passes to dlopen/LoadLibraryA, in dependency order: cuBLAS
@@ -144,7 +144,7 @@ def register() -> None:
     """
     dirs = nvidia_lib_dirs()
     if not dirs:
-        # The normal case on macOS and for anyone who ran `uv sync --no-group cuda`.
+        # The normal case on macOS, where the wheel does not exist.
         log.info("no cuda wheels in the venv, continuing on cpu")
         return
 

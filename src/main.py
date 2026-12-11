@@ -15,12 +15,12 @@ from click.core import ParameterSource
 from rich.console import Console
 from rich.progress import BarColumn, Progress, TaskProgressColumn, TextColumn, TimeElapsedColumn
 
-from sbobina import backend as backend_module
-from sbobina import formats
-from sbobina import serve as serve_module
-from sbobina.config import CPU_BATCH_SIZE, DEFAULT_GPU_BATCH_SIZE, DEFAULT_MODEL, LOG_DIR, MODELS
-from sbobina.log import log, setup_logging
-from sbobina.transcribe import Decoded, Engine, Finished, Options, Segment, Started, load, transcribe
+import backend as backend_module
+import formats
+import serve as serve_module
+from config import CPU_BATCH_SIZE, DEFAULT_GPU_BATCH_SIZE, DEFAULT_MODEL, LOG_DIR, MODELS
+from log import log, setup_logging
+from transcribe import Decoded, Engine, Finished, Options, Segment, Started, load, transcribe
 
 
 # On stderr, not stdout: with `-o -` the transcription goes to stdout to be piped,
@@ -196,7 +196,7 @@ def _report(result: RunResult, destination: Path | None) -> None:
 
     The empty case used to be handled here, which was one line too late: `_write`
     had already truncated the destination to a newline by the time this function
-    said "no speech detected". It now belongs to the guard in `cli()`, which runs
+    said "no speech detected". It now belongs to the guard in `main()`, which runs
     before anything is written.
     """
     fast = result.elapsed > 0 and result.duration > 0
@@ -378,7 +378,7 @@ def _serve(options: Options, device: str, compute_type: str) -> None:
 @click.pass_context
 # One return per way the command can end, each right after the line that says
 # why; splitting them across helpers would hide the order they are checked in.
-def cli(  # noqa: PLR0911
+def main(  # noqa: PLR0911
     context: click.RichContext,
     audio: Path | None,
     output: str | None,
@@ -428,13 +428,7 @@ def cli(  # noqa: PLR0911
     destination = _output_path(audio, output, output_format)
     _warn_if_overwriting(destination)
 
-    options = Options(
-        model=model,
-        language=language,
-        batch_size=batch_size,
-        vad=not no_vad,
-        model_dir=model_dir,
-    )
+    options = Options(model=model, language=language, batch_size=batch_size, vad=not no_vad, model_dir=model_dir)
 
     try:
         result = _run(audio, options, resolved)
@@ -485,4 +479,4 @@ def cli(  # noqa: PLR0911
 
 
 if __name__ == "__main__":
-    cli()
+    main()

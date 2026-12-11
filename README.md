@@ -16,12 +16,12 @@ uv run sbobina meeting.m4a  # -> meeting.txt
 ## Install notes
 
 `uv sync` is the entire install. cuBLAS comes in as a Python wheel and
-`sbobina/cuda_libs.py` preloads it by absolute path before CTranslate2 asks for
-it, on Windows as well as Linux — no CUDA Toolkit, no PATH edits.
+`src/cuda_libs.py` preloads it by absolute path before CTranslate2 asks for
+it, on Windows as well as Linux — no CUDA Toolkit, no PATH edits. The wheel is
+~575 MB and Linux and Windows machines without a GPU download it too.
 
-- No GPU: `uv sync --no-group cuda` skips ~1 GB of wheels.
-- Intel Mac: `uv sync --python 3.13` (3.11 and 3.12 work too). onnxruntime's last
-  macOS x86_64 wheels are cp313 — there is no 3.14 build.
+- Python 3.14 or newer (3.15 is not possible yet: onnxruntime has no wheels for it).
+- Intel Macs are not supported.
 - First run downloads the model (~1.6 GB for `turbo`) into the HF cache, then
   works offline.
 - On PATH: `ln -sf "$PWD/.venv/bin/sbobina" ~/.local/bin/sbobina`.
@@ -71,7 +71,5 @@ Tracebacks land in `sbobina.log` under `~/.config/sbobina/logs/`,
 ## Dev
 
 ```bash
-uv run pytest
-uv run ruff check . && uv run ruff format --check .
-uv run ty check
+bash scripts/check.sh   # Ruff, ty and pytest
 ```

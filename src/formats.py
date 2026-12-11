@@ -3,7 +3,7 @@
 import json
 from collections.abc import Callable
 
-from sbobina.transcribe import Segment
+from transcribe import Segment
 
 
 TXT = "txt"

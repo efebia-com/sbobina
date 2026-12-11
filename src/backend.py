@@ -13,8 +13,8 @@ import sys
 from dataclasses import dataclass
 from types import ModuleType
 
-from sbobina import cuda_libs
-from sbobina.log import log
+import cuda_libs
+from log import log
 
 
 DEVICE_AUTO = "auto"
@@ -138,13 +138,9 @@ def _gpu_name() -> str | None:
         return None
     try:
         result = subprocess.run(
-            [binary, "--query-gpu=name", "--format=csv,noheader"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=True,
+            [binary, "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True, timeout=5, check=True
         )
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return None
     first = result.stdout.strip().splitlines()
     return first[0].strip() if first else None
@@ -175,7 +171,7 @@ def _apple_chip() -> str | None:
             timeout=5,
             check=True,
         )
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return None
     return result.stdout.strip() or None
 
@@ -207,12 +203,7 @@ def resolve(device: str = DEVICE_AUTO, compute_type: str = COMPUTE_AUTO) -> Back
 
     resolved_compute = choose_compute_type(resolved_device, compute_type, supported)
 
-    backend = Backend(
-        device=resolved_device,
-        compute_type=resolved_compute,
-        gpu_name=gpu_name,
-        note=note,
-    )
+    backend = Backend(device=resolved_device, compute_type=resolved_compute, gpu_name=gpu_name, note=note)
     log.info(
         "backend resolved",
         device=backend.device,

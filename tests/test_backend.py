@@ -1,7 +1,7 @@
 import pytest
 
-from sbobina import backend
-from sbobina.backend import (
+import backend
+from backend import (
     DEVICE_CPU,
     DEVICE_CUDA,
     DEVICE_MLX,

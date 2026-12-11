@@ -10,7 +10,7 @@ then handed one file per line on stdin, for as long as stdin stays open:
     -> {"segments": [{"index": 1, "start": 0.0, "end": 1.2, "text": "..."}]}
 
 stdout carries these lines and nothing else, so they are built here and only
-cli.py writes them. Every line on stdin gets exactly one line back, in order,
+main.py writes them. Every line on stdin gets exactly one line back, in order,
 whatever it held — a reply that could be skipped is a reply a client can lose
 count of, and from then on it would pair each answer with the wrong window.
 """
@@ -19,9 +19,9 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from sbobina.backend import Backend
-from sbobina.formats import segment_fields
-from sbobina.transcribe import Segment
+from backend import Backend
+from formats import segment_fields
+from transcribe import Segment
 
 
 @dataclass(frozen=True)
@@ -48,7 +48,7 @@ def _one_line(cause: str) -> str:
 
 def _line(payload: dict[str, object]) -> str:
     # ensure_ascii=False so that a transcript stays readable in a log or a
-    # terminal; cli.py puts stdout in UTF-8 before the first line goes out.
+    # terminal; main.py puts stdout in UTF-8 before the first line goes out.
     return json.dumps(payload, ensure_ascii=False)
 
 

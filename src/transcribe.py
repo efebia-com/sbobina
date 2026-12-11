@@ -23,10 +23,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, TypeAlias
 
-from sbobina import backend as backend_module
-from sbobina import mlx_engine
-from sbobina.config import CPU_BATCH_SIZE, DEFAULT_GPU_BATCH_SIZE, DEFAULT_MODEL, MLX_MODELS, MODELS
-from sbobina.log import log
+import backend as backend_module
+import mlx_engine
+from config import CPU_BATCH_SIZE, DEFAULT_GPU_BATCH_SIZE, DEFAULT_MODEL, MLX_MODELS, MODELS
+from log import log
 
 
 @dataclass(frozen=True)
@@ -182,11 +182,7 @@ class Engine:
         started_at = time.monotonic()
         segments_iter, info = self.decode(str(audio), language)
 
-        yield Started(
-            language=info.language,
-            language_probability=info.language_probability,
-            duration=info.duration,
-        )
+        yield Started(language=info.language, language_probability=info.language_probability, duration=info.duration)
 
         collected: list[Segment] = []
         for raw in segments_iter:
@@ -263,12 +259,7 @@ def _load_ctranslate2(repo: str, options: Options, resolved: backend_module.Back
         # unpacked: faster-whisper is typed, and a heterogeneous `**kwargs` makes
         # it lose every check (ty produced 62 false positives on these two calls).
         # Two extra lines are worth the type checking.
-        return model.transcribe(
-            audio,
-            language=language,
-            condition_on_previous_text=False,
-            vad_filter=options.vad,
-        )
+        return model.transcribe(audio, language=language, condition_on_previous_text=False, vad_filter=options.vad)
 
     return decode
 

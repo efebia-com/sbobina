@@ -1,8 +1,8 @@
 import pytest
 
-from sbobina.backend import DEVICE_CPU, DEVICE_CUDA, DEVICE_MLX
-from sbobina.config import CPU_BATCH_SIZE, DEFAULT_GPU_BATCH_SIZE, MLX_MODELS, MODELS
-from sbobina.transcribe import UnknownModelError, resolve_batch_size, resolve_model
+from backend import DEVICE_CPU, DEVICE_CUDA, DEVICE_MLX
+from config import CPU_BATCH_SIZE, DEFAULT_GPU_BATCH_SIZE, MLX_MODELS, MODELS
+from transcribe import UnknownModelError, resolve_batch_size, resolve_model
 
 
 def test_an_alias_becomes_the_matching_converted_repo():

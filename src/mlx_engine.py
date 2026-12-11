@@ -22,7 +22,7 @@ from typing import TypeAlias
 
 import numpy as np
 
-from sbobina import backend as backend_module
+import backend as backend_module
 
 
 SAMPLE_RATE = 16000
@@ -85,12 +85,7 @@ def load(repo: str, compute_type: str, *, vad: bool, model_dir: Path | None) -> 
     def segments(speech: np.ndarray, language: str, timeline: SpeechTimestampsMap | None) -> Iterator[Spoken]:
         # condition_on_previous_text=False for the reason transcribe.py gives.
         result = mlx_whisper.transcribe(
-            speech,
-            path_or_hf_repo=path,
-            language=language,
-            condition_on_previous_text=False,
-            fp16=fp16,
-            verbose=None,
+            speech, path_or_hf_repo=path, language=language, condition_on_previous_text=False, fp16=fp16, verbose=None
         )
         for raw in result["segments"]:
             start, end = raw["start"], raw["end"]

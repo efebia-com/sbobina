@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from sbobina.formats import JSON, SRT, TXT, VTT, UnknownFormatError, render
-from sbobina.transcribe import Segment
+from formats import JSON, SRT, TXT, VTT, UnknownFormatError, render
+from transcribe import Segment
 
 
 SEGMENTS = [

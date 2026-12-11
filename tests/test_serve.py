@@ -11,19 +11,12 @@ from types import SimpleNamespace
 import pytest
 from click.testing import CliRunner
 
-from sbobina import cli as cli_module
-from sbobina import transcribe as transcribe_module
-from sbobina.backend import Backend
-from sbobina.formats import JSON, render
-from sbobina.serve import (
-    BadRequestError,
-    error_line,
-    not_ready_line,
-    parse_request,
-    ready_line,
-    segments_line,
-)
-from sbobina.transcribe import Decoded, Engine, Finished, Options, Segment, Started
+import main as main_module
+import transcribe as transcribe_module
+from backend import Backend
+from formats import JSON, render
+from serve import BadRequestError, error_line, not_ready_line, parse_request, ready_line, segments_line
+from transcribe import Decoded, Engine, Finished, Options, Segment, Started
 
 
 _BACKEND = Backend(device="cuda", compute_type="int8_float32", gpu_name="GTX 1050 Ti", note=None)
@@ -160,19 +153,19 @@ def serve_cli(monkeypatch):
     The real `_die_on_signals` would leave pytest itself dying on Ctrl+C instead of
     reporting; the subprocess tests below exercise it where it belongs.
     """
-    monkeypatch.setattr(cli_module, "setup_logging", lambda log_dir: None)
-    monkeypatch.setattr(cli_module, "_die_on_signals", lambda: None)
-    monkeypatch.setattr(cli_module.backend_module, "resolve", lambda device, compute_type: _BACKEND)
+    monkeypatch.setattr(main_module, "setup_logging", lambda log_dir: None)
+    monkeypatch.setattr(main_module, "_die_on_signals", lambda: None)
+    monkeypatch.setattr(main_module.backend_module, "resolve", lambda device, compute_type: _BACKEND)
     state = SimpleNamespace(languages=[], loads=[])
 
     def fake_load(options, resolved):
         state.loads.append(options)
         return Engine(repo="fake/whisper", decode=_decode_by_name(state.languages))
 
-    monkeypatch.setattr(cli_module, "load", fake_load)
+    monkeypatch.setattr(main_module, "load", fake_load)
 
     def run(args, requests):
-        result = CliRunner().invoke(cli_module.cli, ["--serve", *args], input="".join(f"{r}\n" for r in requests))
+        result = CliRunner().invoke(main_module.main, ["--serve", *args], input="".join(f"{r}\n" for r in requests))
         state.result = result
         state.replies = [json.loads(line) for line in result.stdout.splitlines()]
         return state
@@ -227,7 +220,7 @@ def test_a_model_that_cannot_load_is_a_single_not_ready_line_and_exit_one(serve_
     def no_vram(options, resolved):
         raise RuntimeError("CUDA failed with error out of memory")
 
-    monkeypatch.setattr(cli_module, "load", no_vram)
+    monkeypatch.setattr(main_module, "load", no_vram)
     run = serve_cli([], ['{"audio": "/never.wav"}'])
 
     assert run.result.exit_code == 1
@@ -237,9 +230,9 @@ def test_a_model_that_cannot_load_is_a_single_not_ready_line_and_exit_one(serve_
 
 def test_a_compute_type_the_card_lacks_is_a_not_ready_line_too(serve_cli, monkeypatch):
     def pascal(device, compute_type):
-        raise cli_module.backend_module.UnsupportedComputeTypeError("compute type 'float16' is not supported on cuda")
+        raise main_module.backend_module.UnsupportedComputeTypeError("compute type 'float16' is not supported on cuda")
 
-    monkeypatch.setattr(cli_module.backend_module, "resolve", pascal)
+    monkeypatch.setattr(main_module.backend_module, "resolve", pascal)
     run = serve_cli(["--compute-type", "float16"], [])
 
     assert run.result.exit_code == 1
@@ -275,15 +268,15 @@ def test_the_one_shot_command_is_untouched_by_the_new_flag(tmp_path, monkeypatch
     """Without --serve, -f/-l/-o mean what they always meant."""
     audio = tmp_path / "meeting.wav"
     audio.write_bytes(b"")
-    monkeypatch.setattr(cli_module, "setup_logging", lambda log_dir: None)
-    monkeypatch.setattr(cli_module.backend_module, "resolve", lambda device, compute_type: _BACKEND)
+    monkeypatch.setattr(main_module, "setup_logging", lambda log_dir: None)
+    monkeypatch.setattr(main_module.backend_module, "resolve", lambda device, compute_type: _BACKEND)
 
     def fake_transcribe(audio, options, resolved):
         yield Started(language="it", language_probability=0.99, duration=1.0)
         yield Finished(segments=[Segment(index=1, start=0.0, end=1.0, text="ciao")], elapsed=1.0)
 
-    monkeypatch.setattr(cli_module, "transcribe", fake_transcribe)
-    result = CliRunner().invoke(cli_module.cli, [str(audio), "-o", "-", "-f", "json", "-l", "it"])
+    monkeypatch.setattr(main_module, "transcribe", fake_transcribe)
+    result = CliRunner().invoke(main_module.main, [str(audio), "-o", "-", "-f", "json", "-l", "it"])
 
     assert result.exit_code == 0
     assert json.loads(result.stdout)["segments"][0]["text"] == "ciao"
@@ -300,9 +293,9 @@ import sys
 import time
 from types import SimpleNamespace
 
-from sbobina import cli as cli_module
-from sbobina.backend import Backend
-from sbobina.transcribe import Engine
+import main as main_module
+from backend import Backend
+from transcribe import Engine
 
 
 def decode(audio, language):
@@ -313,12 +306,12 @@ def decode(audio, language):
     return [SimpleNamespace(start=0.0, end=1.0, text="à côté")], info
 
 
-cli_module.setup_logging = lambda log_dir: None
-cli_module.backend_module.resolve = lambda device, compute_type: Backend(
+main_module.setup_logging = lambda log_dir: None
+main_module.backend_module.resolve = lambda device, compute_type: Backend(
     device="cpu", compute_type="int8", gpu_name=None, note=None
 )
-cli_module.load = lambda options, resolved: Engine(repo="fake/whisper", decode=decode)
-cli_module.cli(["--serve"])
+main_module.load = lambda options, resolved: Engine(repo="fake/whisper", decode=decode)
+main_module.main(["--serve"])
 """
 
 _PATIENCE = 30.0

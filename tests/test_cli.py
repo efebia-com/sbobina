@@ -8,10 +8,10 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from sbobina import cli as cli_module
-from sbobina.backend import Backend
-from sbobina.cli import _output_path, _reason, _write
-from sbobina.transcribe import Finished, Options, Segment, Started
+import main as main_module
+from backend import Backend
+from main import _output_path, _reason, _write
+from transcribe import Finished, Options, Segment, Started
 
 
 class _FakeAvError(ValueError):
@@ -89,15 +89,15 @@ def run_cli(monkeypatch):
     `resolve` imports ctranslate2 and interrogates the machine about its GPU,
     `transcribe` downloads 1.6 GB of model, and `setup_logging` writes into the
     operator's own state directory. Everything else — argument parsing, the
-    guards, the write, the exit code — is the real `cli()`, which is the part
+    guards, the write, the exit code — is the real `main()`, which is the part
     these tests are about.
     """
-    monkeypatch.setattr(cli_module, "setup_logging", lambda log_dir: None)
-    monkeypatch.setattr(cli_module.backend_module, "resolve", lambda device, compute_type: _BACKEND)
+    monkeypatch.setattr(main_module, "setup_logging", lambda log_dir: None)
+    monkeypatch.setattr(main_module.backend_module, "resolve", lambda device, compute_type: _BACKEND)
 
     def run(args, segments):
-        monkeypatch.setattr(cli_module, "transcribe", _events(segments))
-        return CliRunner().invoke(cli_module.cli, args)
+        monkeypatch.setattr(main_module, "transcribe", _events(segments))
+        return CliRunner().invoke(main_module.main, args)
 
     return run
 
@@ -176,9 +176,9 @@ def test_a_write_that_dies_halfway_leaves_the_transcript_already_on_disk_intact(
 _CLOSED_PIPE_RUN = """
 import sys
 
-from sbobina import cli as cli_module
-from sbobina.backend import Backend
-from sbobina.transcribe import Finished, Segment, Started
+import main as main_module
+from backend import Backend
+from transcribe import Finished, Segment, Started
 
 
 def fake_transcribe(audio, options, resolved):
@@ -186,12 +186,12 @@ def fake_transcribe(audio, options, resolved):
     yield Finished(segments=[Segment(index=1, start=0.0, end=1.0, text="x" * 200)], elapsed=1.0)
 
 
-cli_module.setup_logging = lambda log_dir: None
-cli_module.backend_module.resolve = lambda device, compute_type: Backend(
+main_module.setup_logging = lambda log_dir: None
+main_module.backend_module.resolve = lambda device, compute_type: Backend(
     device="cpu", compute_type="int8", gpu_name=None, note=None
 )
-cli_module.transcribe = fake_transcribe
-cli_module.cli([sys.argv[1], "-o", "-"])
+main_module.transcribe = fake_transcribe
+main_module.main([sys.argv[1], "-o", "-"])
 """
 
 
@@ -210,9 +210,7 @@ def test_a_transcript_that_never_reached_the_pipe_is_not_announced_as_done(tmp_p
     script.write_text(_CLOSED_PIPE_RUN, encoding="utf-8")
 
     process = subprocess.Popen(
-        [sys.executable, str(script), str(audio)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        [sys.executable, str(script), str(audio)], stdout=subprocess.PIPE, stderr=subprocess.PIPE
     )
     assert process.stdout is not None
     assert process.stderr is not None
@@ -237,7 +235,7 @@ def test_the_version_reported_is_sbobinas_own_and_not_rich_clicks(tmp_path):
     would have named a version that does not exist — one that moves on its own
     every time `uv lock` updates rich-click.
     """
-    result = CliRunner().invoke(cli_module.cli, ["--version"])
+    result = CliRunner().invoke(main_module.main, ["--version"])
 
     assert result.exit_code == 0
     assert version("sbobina") in result.output

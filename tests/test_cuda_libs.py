@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from sbobina import cuda_libs
+import cuda_libs
 
 
 @pytest.fixture(autouse=True)
@@ -36,7 +36,7 @@ def _record_loads(monkeypatch, tmp_path):
 
 
 def test_without_the_nvidia_folder_there_is_nothing_to_register(monkeypatch, tmp_path):
-    """This is the macOS case, and the case of anyone who ran `uv sync --no-group cuda`.
+    """This is the macOS case, where the NVIDIA wheels are not installed.
 
     It must return an empty list, not raise: that path ends on CPU, which is slow
     but correct.
@@ -72,10 +72,7 @@ def test_on_windows_cublas_is_preloaded_by_absolute_path_not_left_to_add_dll_dir
 
     cuda_libs.register()
 
-    assert [path for path, _ in calls] == [
-        str(bin_dir / "cublasLt64_12.dll"),
-        str(bin_dir / "cublas64_12.dll"),
-    ]
+    assert [path for path, _ in calls] == [str(bin_dir / "cublasLt64_12.dll"), str(bin_dir / "cublas64_12.dll")]
 
 
 def test_on_windows_the_dll_directories_are_registered_as_well_as_preloaded(monkeypatch, tmp_path):
@@ -107,16 +104,13 @@ def test_on_linux_cublaslt_is_preloaded_before_cublas_and_with_rtld_global(monke
 
     cuda_libs.register()
 
-    assert [path for path, _ in calls] == [
-        str(lib_dir / "libcublasLt.so.12"),
-        str(lib_dir / "libcublas.so.12"),
-    ]
+    assert [path for path, _ in calls] == [str(lib_dir / "libcublasLt.so.12"), str(lib_dir / "libcublas.so.12")]
     assert all(kwargs["mode"] == ctypes.RTLD_GLOBAL for _, kwargs in calls)
 
 
 def test_cudnn_is_not_preloaded_on_any_platform_because_ctranslate2_stopped_needing_it():
     """CT2 4.6.3 reimplemented Conv1d in pure CUDA and made cuDNN optional; 4.8.2, the
-    version we lock, names it in no binary. The wheel left the cuda group in pyproject,
+    version we lock, names it in no binary. The cuDNN wheel left pyproject,
     so a preload entry here would hunt for a library the venv no longer installs — and
     the two have to move together or the preload logs a failure on every run.
     """
@@ -131,7 +125,7 @@ def test_cudnn_is_not_preloaded_on_any_platform_because_ctranslate2_stopped_need
 _LOADS_CTRANSLATE2 = frozenset({"ctranslate2", "faster_whisper"})
 
 
-def test_no_module_in_the_package_imports_ctranslate2_at_module_level_directly_or_through_faster_whisper():
+def test_no_module_in_src_imports_ctranslate2_at_module_level_directly_or_through_faster_whisper():
     """The invariant the whole module is built around, finally pinned down.
 
     `register()` has to run before ctranslate2 is imported, and a module-level import

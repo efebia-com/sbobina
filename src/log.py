@@ -22,7 +22,7 @@ def setup_logging(log_dir: Path) -> None:
     handler = RotatingFileHandler(log_dir / "sbobina.log", maxBytes=1_000_000, backupCount=3, encoding="utf-8")
     handler.setFormatter(
         structlog.stdlib.ProcessorFormatter(
-            processor=structlog.dev.ConsoleRenderer(colors=False, exception_formatter=structlog.dev.plain_traceback),
+            processor=structlog.dev.ConsoleRenderer(colors=False, exception_formatter=structlog.dev.plain_traceback)
         )
     )
     root = logging.getLogger()
