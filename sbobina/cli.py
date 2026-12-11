@@ -340,7 +340,7 @@ def _serve(options: Options, device: str, compute_type: str) -> None:
     "--device",
     type=click.Choice(backend_module.DEVICES),
     default=backend_module.DEVICE_AUTO,
-    help="Force CPU or GPU. Default: GPU when there is one.",
+    help="Force the CPU, an NVIDIA GPU (cuda) or an Apple Silicon GPU (mlx). Default: the GPU when there is one.",
 )
 @click.option(
     "--compute-type",
@@ -351,7 +351,8 @@ def _serve(options: Options, device: str, compute_type: str) -> None:
     "--batch-size",
     type=int,
     default=None,
-    help=f"Windows decoded in parallel. Default: {DEFAULT_GPU_BATCH_SIZE} on GPU, {CPU_BATCH_SIZE} on CPU.",
+    help=f"Windows decoded in parallel. Default: {DEFAULT_GPU_BATCH_SIZE} on GPU, {CPU_BATCH_SIZE} on CPU. "
+    "Not on MLX, which decodes one at a time.",
 )
 @click.option("--no-vad", is_flag=True, help="Do not trim silences before transcribing.")
 @click.option(

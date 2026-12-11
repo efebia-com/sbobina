@@ -1,7 +1,9 @@
 # sbobina
 
 Audio or video file in, transcript out. Whisper `large-v3-turbo` via
-[faster-whisper](https://github.com/SYSTRAN/faster-whisper).
+[faster-whisper](https://github.com/SYSTRAN/faster-whisper), or via
+[mlx-whisper](https://github.com/ml-explore/mlx-examples/tree/main/whisper) on the
+GPU of an Apple Silicon Mac.
 
 ```bash
 uv sync
@@ -27,8 +29,10 @@ it, on Windows as well as Linux — no CUDA Toolkit, no PATH edits.
 ## Device selection
 
 No flags needed: `float16` on Turing and newer, `int8_float32` on Pascal (faster
-than float32 *and* it fits in 4 GB), `int8` on CPU and macOS. Falls back to CPU
-when there is no usable GPU.
+than float32 *and* it fits in 4 GB), `int8` on CPU, with every core. On an Apple
+Silicon Mac the GPU through mlx-whisper, in `float16`: there decoding is greedy
+(mlx-whisper has no beam search) and the segments arrive together at the end.
+Falls back to CPU when there is no usable GPU.
 
 ## Serve
 

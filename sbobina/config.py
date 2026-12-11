@@ -54,6 +54,20 @@ MODELS = {
 }
 DEFAULT_MODEL = "turbo"
 
+# The same aliases on an Apple Silicon GPU, where mlx-whisper reads OpenAI's
+# checkpoints as mlx-community converted them. Every alias above has its twin here,
+# so a command line means the same model on a Mac and on a PC.
+MLX_MODELS = {
+    "tiny": "mlx-community/whisper-tiny-mlx",
+    "base": "mlx-community/whisper-base-mlx",
+    "small": "mlx-community/whisper-small-mlx",
+    "medium": "mlx-community/whisper-medium-mlx",
+    "turbo": "mlx-community/whisper-large-v3-turbo",
+    "large-v3-turbo": "mlx-community/whisper-large-v3-turbo",
+    "large": "mlx-community/whisper-large-v3-mlx",
+    "large-v3": "mlx-community/whisper-large-v3-mlx",
+}
+
 # Default batch size on GPU. faster-whisper decodes several windows in parallel
 # and on a mid-range GPU that is worth a 3-4x speedup; past 16 the gain flattens
 # out and VRAM starts to matter for real, so 8 is the point where a 3060 is as

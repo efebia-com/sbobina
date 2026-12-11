@@ -1,7 +1,7 @@
 [project]
 name = "sbobina"
 version = "1.0.0"
-description = "Transcribes audio and video with Whisper, on any NVIDIA GPU and on CPU"
+description = "Transcribes audio and video with Whisper, on any NVIDIA GPU, on Apple Silicon GPUs and on CPU"
 readme = "README.md"
 authors = [{ name = "Efebia.com" }]
 # SPDX expression rather than the legacy license table: PEP 639, which hatchling
@@ -18,6 +18,8 @@ license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
     "faster-whisper>=1.2.1",
+    # The Apple Silicon GPU (mlx_engine.py), which CTranslate2 cannot use.
+    "mlx-whisper>=0.4.3; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "rich>=14.0",
     "rich-click>=1.9",
     "structlog>=25.5.0",
@@ -101,6 +103,11 @@ python-version = "3.11"
 # a fixed platform ty would flag half of cuda_libs as non-existent — precisely the
 # half that does not run on our laptops but does run on theirs.
 python-platform = "all"
+
+[tool.ty.analysis]
+# Installed on Apple Silicon Macs only (the marker on mlx-whisper), so absent from the
+# venv everywhere else, where the checks usually run.
+allowed-unresolved-imports = ["mlx.core", "mlx_whisper", "mlx_whisper.audio", "mlx_whisper.transcribe"]
 
 [tool.ty.terminal]
 # A warning that does not fail the check is a warning nobody reads.

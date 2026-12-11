@@ -16,6 +16,7 @@ paying the load again for every few seconds of audio would leave the text half a
 minute behind the voice.
 """
 
+import os
 import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
@@ -23,7 +24,8 @@ from pathlib import Path
 from typing import Protocol, TypeAlias
 
 from sbobina import backend as backend_module
-from sbobina.config import CPU_BATCH_SIZE, DEFAULT_GPU_BATCH_SIZE, DEFAULT_MODEL, MODELS
+from sbobina import mlx_engine
+from sbobina.config import CPU_BATCH_SIZE, DEFAULT_GPU_BATCH_SIZE, DEFAULT_MODEL, MLX_MODELS, MODELS
 from sbobina.log import log
 
 
@@ -85,18 +87,20 @@ class UnknownModelError(ValueError):
     """Unrecognised model alias."""
 
 
-def resolve_model(name: str) -> str:
-    """From alias ('turbo') to Hugging Face repo, letting explicit repos through.
+def resolve_model(name: str, device: str) -> str:
+    """From alias ('turbo') to the Hugging Face repo of *device*'s format, letting explicit repos through.
 
     Anyone wanting their own checkpoint passes it as 'user/repo': the slash is the
-    criterion, because none of the aliases contains one.
+    criterion, because none of the aliases contains one. It has to be in the
+    format of the device: CTranslate2's, or MLX's on an Apple Silicon GPU.
     """
     if "/" in name:
         return name
-    if name not in MODELS:
-        known = ", ".join(MODELS)
+    models = MLX_MODELS if device == backend_module.DEVICE_MLX else MODELS
+    if name not in models:
+        known = ", ".join(models)
         raise UnknownModelError(f"unknown model '{name}'; available: {known}")
-    return MODELS[name]
+    return models[name]
 
 
 def resolve_batch_size(requested: int | None, device: str, *, vad: bool) -> int:
@@ -205,23 +209,38 @@ def load(options: Options, resolved: backend_module.Backend) -> Engine:
     shows it to the user before the model download starts, which on a first run is
     the longest wait of all.
     """
+    repo = resolve_model(options.model, resolved.device)
+    log.info("loading model", repo=repo, device=resolved.device, compute_type=resolved.compute_type)
+
+    loading_since = time.monotonic()
+    if resolved.device == backend_module.DEVICE_MLX:
+        decode = mlx_engine.load(repo, resolved.compute_type, vad=options.vad, model_dir=options.model_dir)
+    else:
+        decode = _load_ctranslate2(repo, options, resolved)
+    log.info("model loaded", seconds=round(time.monotonic() - loading_since, 1))
+
+    return Engine(repo=repo, decode=decode)
+
+
+def _load_ctranslate2(repo: str, options: Options, resolved: backend_module.Backend) -> Decode:
+    """faster-whisper on CTranslate2: an NVIDIA GPU, or the CPU."""
     # Deferred import: WhisperModel pulls in ctranslate2, which must only be
     # loaded after cuda_libs.register() (see backend.ensure_available).
     backend_module.ensure_available()
     from faster_whisper import BatchedInferencePipeline, WhisperModel
 
-    repo = resolve_model(options.model)
     batch_size = resolve_batch_size(options.batch_size, resolved.device, vad=options.vad)
-    log.info("loading model", repo=repo, device=resolved.device, compute_type=resolved.compute_type)
-
-    loading_since = time.monotonic()
     model = WhisperModel(
         repo,
         device=resolved.device,
         compute_type=resolved.compute_type,
+        # Every core, where 0 would give CTranslate2's 4 whatever the machine has.
+        # Not much on a Mac in float32 (large-v3 went from 1.2x to 1.3x realtime on
+        # an M4 Pro, 10/12/2026), where the matrix unit and not the cores is the
+        # limit; the MLX backend is the fast path there.
+        cpu_threads=os.cpu_count() or 0,
         download_root=str(options.model_dir) if options.model_dir else None,
     )
-    log.info("model loaded", seconds=round(time.monotonic() - loading_since, 1))
 
     def decode(audio: str, language: str | None) -> tuple[Iterable[_Spoken], _Heard]:
         # `condition_on_previous_text=False` is not negotiable: with True, Whisper
@@ -251,7 +270,7 @@ def load(options: Options, resolved: backend_module.Backend) -> Engine:
             vad_filter=options.vad,
         )
 
-    return Engine(repo=repo, decode=decode)
+    return decode
 
 
 def transcribe(audio: Path, options: Options, resolved: backend_module.Backend) -> Iterator[Event]:

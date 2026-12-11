@@ -6,8 +6,10 @@ MacBook and on a laptop with no GPU at all. There are two real decisions, and
 both live here.
 """
 
+import platform
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from types import ModuleType
 
@@ -17,8 +19,11 @@ from sbobina.log import log
 
 DEVICE_AUTO = "auto"
 DEVICE_CUDA = "cuda"
+# An Apple Silicon GPU, through mlx-whisper (mlx_engine.py): CTranslate2 has no Metal
+# backend, so on a Mac faster-whisper only ever had the CPU.
+DEVICE_MLX = "mlx"
 DEVICE_CPU = "cpu"
-DEVICES = (DEVICE_AUTO, DEVICE_CUDA, DEVICE_CPU)
+DEVICES = (DEVICE_AUTO, DEVICE_CUDA, DEVICE_MLX, DEVICE_CPU)
 
 COMPUTE_AUTO = "auto"
 
@@ -40,6 +45,11 @@ CUDA_PREFERENCE = ("float16", "int8_float16", "int8_float32", "int8", "float32")
 # it turns a one-hour meeting into an afternoon. That holds for Apple Silicon
 # Macs too, where CTranslate2 uses oneDNN and int8 performs genuinely well.
 CPU_PREFERENCE = ("int8", "int8_float32", "float32")
+
+# On MLX float16 first: it is the precision Whisper is trained and published in,
+# so it costs nothing in quality, and it halves what the GPU moves. float32 stays
+# available to whoever wants to check that by hand.
+MLX_PREFERENCE = ("float16", "float32")
 
 
 @dataclass(frozen=True)
@@ -95,7 +105,7 @@ def choose_compute_type(device: str, requested: str, supported: set[str]) -> str
             raise UnsupportedComputeTypeError(message)
         return requested
 
-    preference = CUDA_PREFERENCE if device == DEVICE_CUDA else CPU_PREFERENCE
+    preference = {DEVICE_CUDA: CUDA_PREFERENCE, DEVICE_MLX: MLX_PREFERENCE}.get(device, CPU_PREFERENCE)
     for candidate in preference:
         if candidate in supported:
             return candidate
@@ -140,28 +150,67 @@ def _gpu_name() -> str | None:
     return first[0].strip() if first else None
 
 
+def _apple_gpu() -> bool:
+    """Whether mlx-whisper can run here: an Apple Silicon Mac, with MLX installed and Metal answering.
+
+    MLX is installed on Apple Silicon only (the marker on the dependency), so
+    everywhere else the import fails and the answer is no.
+    """
+    if sys.platform != "darwin" or platform.machine() != "arm64":
+        return False
+    try:
+        import mlx.core as mx
+    except ImportError:
+        return False
+    return mx.metal.is_available()
+
+
+def _apple_chip() -> str | None:
+    """The Mac's chip according to sysctl ("Apple M4 Pro"), or None. Only feeds the printed line, like `_gpu_name`."""
+    try:
+        result = subprocess.run(
+            ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout.strip() or None
+
+
 def resolve(device: str = DEVICE_AUTO, compute_type: str = COMPUTE_AUTO) -> Backend:
     """Decide device and compute type by asking the machine."""
-    ctranslate2 = _ctranslate2()
-
-    resolved_device = device
     note = None
-    if device == DEVICE_AUTO:
-        resolved_device = DEVICE_CUDA if _cuda_device_count(ctranslate2) > 0 else DEVICE_CPU
-    elif device == DEVICE_CUDA and _cuda_device_count(ctranslate2) == 0:
-        # Someone who typed --device cuda expects the GPU. Falling back silently
-        # would let them read a ten-times-slower transcription as if it were
-        # normal, so the fallback happens but gets said out loud.
-        resolved_device = DEVICE_CPU
-        note = "no CUDA GPU detected, running on CPU"
+    if device in (DEVICE_AUTO, DEVICE_MLX) and _apple_gpu():
+        resolved_device = DEVICE_MLX
+        supported = set(MLX_PREFERENCE)
+        gpu_name = _apple_chip()
+    else:
+        ctranslate2 = _ctranslate2()
+        resolved_device = device
+        if device == DEVICE_AUTO:
+            resolved_device = DEVICE_CUDA if _cuda_device_count(ctranslate2) > 0 else DEVICE_CPU
+        elif device == DEVICE_CUDA and _cuda_device_count(ctranslate2) == 0:
+            # Someone who typed --device cuda expects the GPU. Falling back silently
+            # would let them read a ten-times-slower transcription as if it were
+            # normal, so the fallback happens but gets said out loud.
+            resolved_device = DEVICE_CPU
+            note = "no CUDA GPU detected, running on CPU"
+        elif device == DEVICE_MLX:
+            # The same reasoning as for --device cuda.
+            resolved_device = DEVICE_CPU
+            note = "no Apple Silicon GPU for MLX, running on CPU"
+        supported = set(ctranslate2.get_supported_compute_types(resolved_device))
+        gpu_name = _gpu_name() if resolved_device == DEVICE_CUDA else None
 
-    supported = set(ctranslate2.get_supported_compute_types(resolved_device))
     resolved_compute = choose_compute_type(resolved_device, compute_type, supported)
 
     backend = Backend(
         device=resolved_device,
         compute_type=resolved_compute,
-        gpu_name=_gpu_name() if resolved_device == DEVICE_CUDA else None,
+        gpu_name=gpu_name,
         note=note,
     )
     log.info(
