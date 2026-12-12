@@ -32,6 +32,8 @@ class Settings:
     log_dir: Path = field(default_factory=_log_dir)
     model: str = "turbo"
     vad: bool = True
+    # Quiet speech brought up before the VAD and the model (level.py).
+    level: bool = True
     # CTranslate2 only: mlx-whisper has no beam search, so on MLX the beam is 1.
     beam_size: int = 5
     # faster-whisper decodes several windows in parallel and on a mid-range GPU that

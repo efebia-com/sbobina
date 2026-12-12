@@ -46,8 +46,8 @@ class _Source:
             yield self.audio[start : start + RATE]
 
 
-def _engine(decode: Callable[[np.ndarray, str | None], tuple[list[_Raw], _Info]]) -> Engine:
-    return Engine(repo="fake/whisper", revision=None, beam_size=5, batch_size=1, vad=True, decode=decode)
+def _engine(decode: Callable[[np.ndarray, str | None], tuple[list[_Raw], _Info]], *, level: bool = True) -> Engine:
+    return Engine(repo="fake/whisper", revision=None, beam_size=5, batch_size=1, vad=True, level=level, decode=decode)
 
 
 # An engine that answers its calls in turn, recording the language each one was asked for.
@@ -107,6 +107,34 @@ def test_the_times_of_a_later_stretch_count_from_the_first_sample() -> None:
         Segment(1, 1.0, 2.0, "one"),
         Segment(2, first_stretch_s + 1.0, first_stretch_s + 2.0, "two"),
     ]
+
+
+@pytest.mark.parametrize(("level", "peak"), [(True, 0.1), (False, 80 / 32768)])
+def test_the_model_hears_quiet_speech_amplified_unless_told_not_to(*, level: bool, peak: float) -> None:
+    heard: list[float] = []
+
+    def decode(audio: np.ndarray, _language: str | None) -> tuple[list[_Raw], _Info]:
+        heard.append(float(np.abs(audio).max()))
+        return [], _Info("en", 0.9)
+
+    _events(_engine(decode, level=level), tone(3) // 100)
+
+    assert heard == [pytest.approx(peak, rel=0.01)]
+
+
+# A window of live audio with a voice far from the microphone: under the silence floor as
+# recorded, speech once amplified.
+@pytest.mark.parametrize(("level", "calls"), [(True, 1), (False, 0)])
+def test_speech_the_gain_brings_up_is_not_taken_for_silence(*, level: bool, calls: int) -> None:
+    heard: list[int] = []
+
+    def decode(audio: np.ndarray, _language: str | None) -> tuple[list[_Raw], _Info]:
+        heard.append(audio.size)
+        return [], _Info("en", 0.9)
+
+    _events(_engine(decode, level=level), tone(3) // 400)
+
+    assert len(heard) == calls
 
 
 def test_a_stretch_with_no_sound_is_not_handed_to_the_model() -> None:

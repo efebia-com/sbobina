@@ -20,6 +20,7 @@ import audio
 import machine
 import models
 from audio import RATE, Chunk, Chunker
+from level import raise_quiet
 from log import log
 from segments import Heard, Segment, Spoken, fault
 
@@ -98,8 +99,13 @@ class _Transcript:
         self.discarded = 0
 
     def add(self, chunk: Chunk) -> Iterator[Event]:
-        if not audio.silent(chunk.samples):
-            spoken, heard = self._engine.decode(chunk.samples.astype(np.float32) / 32768.0, self.language)
+        samples = chunk.samples.astype(np.float32) / 32768.0
+        if self._engine.level:
+            samples = raise_quiet(samples)
+        # Judged after the gain: speech far enough below SILENCE_DBFS to be dropped as it was
+        # recorded is still speech once brought up, above all in a window of a few seconds.
+        if not audio.silent(samples):
+            spoken, heard = self._engine.decode(samples, self.language)
             for raw in spoken:
                 yield from self._segment(raw, heard, chunk.start_s)
         yield Advanced(chunk.start_s + chunk.seconds)

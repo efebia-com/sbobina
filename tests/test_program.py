@@ -184,6 +184,7 @@ def test_a_stream_on_stdin_gives_the_lines_of_the_protocol_in_order(start: Start
         "model": {"repo": MODELS["turbo"], "revision": "abc123"},
         "beam_size": 5,
         "vad": True,
+        "level": True,
         "batch_size": 1,
     }
     assert language == {"type": "language", "language": "it", "probability": 0.99, "detected": True}
@@ -467,7 +468,8 @@ def peak_mib():
 
 
 engine = models.Engine(
-    repo="fake/whisper", revision=None, beam_size=5, batch_size=1, vad=True, decode=lambda chunk, language: ([], None)
+    repo="fake/whisper", revision=None, beam_size=5, batch_size=1, vad=True, level=True,
+    decode=lambda chunk, language: ([], None),
 )
 before = peak_mib()
 with audio.decoding(Recording()) as source:

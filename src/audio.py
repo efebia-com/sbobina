@@ -31,7 +31,8 @@ _WINDOW_S = 0.25
 _STRIDE_S = 0.0625
 # A rest shorter than this at the end is not worth a call to the model.
 MIN_CHUNK_S = 0.5
-# A stretch this quiet all through has no speech, and Whisper would fill it with words.
+# A stretch this quiet all through, as the model would get it, has nothing to say and Whisper
+# would fill it with words.
 SILENCE_DBFS = -60.0
 
 
@@ -161,10 +162,10 @@ def quietest(samples: np.ndarray, low_s: float, high_s: float) -> int:
     return min(first + int(starts[np.argmin(mean)]) + window // 2, samples.size)
 
 
-# Whether no window of `samples` reaches SILENCE_DBFS.
+# Whether no window of `samples`, float within -1 and 1, reaches SILENCE_DBFS.
 def silent(samples: np.ndarray) -> bool:
     step = int(_WINDOW_S * RATE)
-    floor = (32768 * 10 ** (SILENCE_DBFS / 20)) ** 2
+    floor = 10 ** (SILENCE_DBFS / 10)
     return all(
         np.mean(np.square(samples[first : first + step], dtype=np.float64)) < floor
         for first in range(0, samples.size, step)

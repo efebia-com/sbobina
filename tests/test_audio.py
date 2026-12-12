@@ -134,9 +134,9 @@ def test_the_cut_falls_in_the_quietest_quarter_second() -> None:
 
 
 def test_silence_is_told_from_speech_quarter_second_by_quarter_second() -> None:
-    assert silent(silence(3.0))
-    assert silent(silence(3.0) + 20)
-    assert not silent(np.concatenate([silence(3.0), tone(0.25)]))
+    assert silent(silence(3.0) / 32768)
+    assert silent((silence(3.0) + 20) / 32768)
+    assert not silent(np.concatenate([silence(3.0), tone(0.25)]) / 32768)
 
 
 def test_chunks_are_cut_at_the_quiet_moment_and_put_together_are_the_whole_audio() -> None:

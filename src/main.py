@@ -153,6 +153,7 @@ def _run_program(job: program.Job, log_dir: Path) -> None:
     help=f"Beam search width. Default: {Settings.beam_size}; on MLX there is no beam search and only 1 is accepted.",
 )
 @click.option("--vad/--no-vad", default=None, help="Trim silences before transcribing. Default: trim.")
+@click.option("--level/--no-level", default=None, help="Amplify quiet speech before transcribing. Default: amplify.")
 @click.option(
     "--duration",
     "duration_s",
@@ -209,6 +210,7 @@ def main(  # noqa: PLR0913
     batch_size: int | None,
     beam_size: int | None,
     vad: bool | None,
+    level: bool | None,
     duration_s: float | None,
     model_dir: Path | None,
     lock_file: Path | None,
@@ -222,7 +224,9 @@ def main(  # noqa: PLR0913
     # of it, and only when set before the library is imported: its own function is too late.
     os.environ["ORT_DISABLE_TELEMETRY"] = "1"
     log_dir = log_dir or Settings().log_dir
-    options = models.Options(model=model, batch_size=batch_size, beam_size=beam_size, vad=vad, model_dir=model_dir)
+    options = models.Options(
+        model=model, batch_size=batch_size, beam_size=beam_size, vad=vad, level=level, model_dir=model_dir
+    )
 
     if output_format == program.FORMAT and not serve:
         job = program.Job(

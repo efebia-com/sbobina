@@ -156,7 +156,9 @@ def serve_cli(monkeypatch: pytest.MonkeyPatch) -> ServeCli:
     def fake_load(options: Options, _resolved: Backend) -> Engine:
         loads.append(options)
         decode = _decode_by_length(languages)
-        return Engine(repo="fake/whisper", revision=None, beam_size=5, batch_size=1, vad=True, decode=decode)
+        return Engine(
+            repo="fake/whisper", revision=None, beam_size=5, batch_size=1, vad=True, level=True, decode=decode
+        )
 
     monkeypatch.setattr(models, "load", fake_load)
 
@@ -210,9 +212,9 @@ def test_each_request_brings_its_own_language_and_null_means_detect(serve_cli: S
 
 
 def test_the_options_that_shape_the_model_reach_the_load(serve_cli: ServeCli) -> None:
-    run = serve_cli(["--batch-size", "1", "--no-vad", "-m", "small", "--beam-size", "1"], [])
+    run = serve_cli(["--batch-size", "1", "--no-vad", "--no-level", "-m", "small", "--beam-size", "1"], [])
     assert run.result.exit_code == 0
-    assert run.loads == [Options(model="small", batch_size=1, beam_size=1, vad=False, model_dir=None)]
+    assert run.loads == [Options(model="small", batch_size=1, beam_size=1, vad=False, level=False, model_dir=None)]
 
 
 def test_with_no_requests_at_all_the_server_says_ready_and_exits_zero(serve_cli: ServeCli) -> None:
@@ -306,7 +308,7 @@ def decode(audio, language):
 main.setup_logging = lambda log_dir: None
 machine.resolve = lambda device, compute_type: machine.Backend(device="cpu", compute_type="int8", gpu_name=None)
 models.load = lambda options, resolved: models.Engine(
-    repo="fake/whisper", revision=None, beam_size=5, batch_size=1, vad=True, decode=decode
+    repo="fake/whisper", revision=None, beam_size=5, batch_size=1, vad=True, level=True, decode=decode
 )
 main.main(["--serve"])
 """

@@ -54,6 +54,16 @@ the model. A segment with impossible times or text is left out and said so.
 A stream on stdin must be in a container that can be read front to back (Matroska, WAV,
 MP3, Ogg): an MP4 with its index at the end cannot.
 
+## Quiet speech
+
+Whisper drops whole sentences that are far quieter than the rest of a recording: a voice
+across the room next to one at the microphone. Before the speech detector and the model
+hear it, a stretch whose peaks stay under -20 dBFS is amplified up to there, by 40 dB at
+most. Nothing is ever made quieter, and audio already that loud is left as it is.
+What counts as silence, and is not handed to the model, is judged after this, so a few
+seconds of a faint voice are not dropped as silence. `--no-level` turns it off. With
+`--no-vad` stretches of noise alone are amplified too, and Whisper invents more words there.
+
 ## For programs: `-f jsonl`
 
 ```bash
@@ -68,7 +78,7 @@ refused.
 |---|---|---|
 | `hello` | `schema` (1), `version` | first of all |
 | `status` | `stage`: `waiting_for_lock` or `loading_model`; `waited_s` | a wait for `--lock`, again every 10 s; then the load |
-| `ready` | `device`, `device_name`, `compute_type`, `model` (`repo`, `revision`), `beam_size`, `vad`, `batch_size` | the model is loaded; the stream is read from here |
+| `ready` | `device`, `device_name`, `compute_type`, `model` (`repo`, `revision`), `beam_size`, `vad`, `level`, `batch_size` | the model is loaded; the stream is read from here |
 | `language` | `language`, `probability` (null when given), `detected` | once: at the start when given, else with the first segment |
 | `segment` | `index` (from 1), `start`, `end`, `text` | as soon as there is one |
 | `progress` | `done_s`, `total_s` (null when unknown) | after each stretch |
@@ -115,8 +125,8 @@ stderr and to the log file.
 - `"language": null`, empty or absent means detect it for that file.
 - EOF on stdin ends it with status 0; SIGTERM and SIGINT end it at once.
 - `-m`, `--device`, `--compute-type`, `--batch-size`, `--beam-size`, `--vad/--no-vad`,
-  `--model-dir`, `--lock` and `--log-dir` apply; AUDIO, `-o`, `-f`, `-l`, `--duration`
-  and `--check` are refused.
+  `--level/--no-level`, `--model-dir`, `--lock` and `--log-dir` apply; AUDIO, `-o`, `-f`, `-l`,
+  `--duration` and `--check` are refused.
 
 On a GTX 1050 Ti (`int8_float32`, `--batch-size 1`) a 5 s window takes about 2.6 s.
 

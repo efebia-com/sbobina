@@ -122,6 +122,7 @@ class _Run:
             model={"repo": engine.repo, "revision": engine.revision},
             beam_size=engine.beam_size,
             vad=engine.vad,
+            level=engine.level,
             batch_size=engine.batch_size,
         )
 

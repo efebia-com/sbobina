@@ -26,6 +26,7 @@ class Options:
     batch_size: int | None = None
     beam_size: int | None = None
     vad: bool | None = None
+    level: bool | None = None
     model_dir: Path | None = None
 
 
@@ -39,6 +40,8 @@ class Engine:
     beam_size: int
     batch_size: int
     vad: bool
+    # Whether quiet speech is brought up before `decode` gets the audio (level.py).
+    level: bool
     decode: Decode
 
 
@@ -133,4 +136,7 @@ def load(options: Options, resolved: machine.Backend) -> Engine:
         raise ModelUnavailableError(reason(exc)) from exc
     log.info("model loaded", seconds=round(time.monotonic() - loading_since, 1))
 
-    return Engine(repo=repo, revision=revision, beam_size=beam_size, batch_size=batch_size, vad=vad, decode=decode)
+    level = Settings.level if options.level is None else options.level
+    return Engine(
+        repo=repo, revision=revision, beam_size=beam_size, batch_size=batch_size, vad=vad, level=level, decode=decode
+    )
