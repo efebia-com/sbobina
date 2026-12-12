@@ -1,19 +1,18 @@
-"""The --serve protocol: JSON lines in, JSON lines out. Pure functions, like formats.
-
-`--serve` exists for live transcription. A phone call transcribed a few seconds at a
-time cannot pay for loading the model on every window — on a GTX 1050 Ti the load
-costs more than transcribing the window does — so the model is loaded once and
-then handed one file per line on stdin, for as long as stdin stays open:
-
-    -> {"ready": true, "device": "cuda", "compute_type": "int8_float32", "model": "..."}
-    <- {"audio": "/tmp/window-0001.wav", "language": "it"}
-    -> {"segments": [{"index": 1, "start": 0.0, "end": 1.2, "text": "..."}]}
-
-stdout carries these lines and nothing else, so they are built here and only
-main.py writes them. Every line on stdin gets exactly one line back, in order,
-whatever it held — a reply that could be skipped is a reply a client can lose
-count of, and from then on it would pair each answer with the wrong window.
-"""
+# The --serve protocol: JSON lines in, JSON lines out. Pure functions, like formats.
+#
+# `--serve` exists for live transcription. Live audio transcribed a few seconds at a
+# time cannot pay for loading the model on every window — on a GTX 1050 Ti the load
+# costs more than transcribing the window does — so the model is loaded once and
+# then handed one file per line on stdin, for as long as stdin stays open:
+#
+#     -> {"ready": true, "device": "cuda", "compute_type": "int8_float32", "model": "..."}
+#     <- {"audio": "/tmp/window-0001.wav", "language": "it"}
+#     -> {"segments": [{"index": 1, "start": 0.0, "end": 1.2, "text": "..."}]}
+#
+# stdout carries these lines and nothing else, so they are built here and only
+# main.py writes them. Every line on stdin gets exactly one line back, in order,
+# whatever it held — a reply that could be skipped is a reply a client can lose
+# count of, and from then on it would pair each answer with the wrong window.
 
 import json
 from dataclasses import dataclass
@@ -24,25 +23,23 @@ from formats import segment_fields
 from transcribe import Segment
 
 
+# One file to transcribe. `language` None means detect it for this file.
 @dataclass(frozen=True)
 class Request:
-    """One file to transcribe. `language` None means detect it for this file."""
-
     audio: Path
     language: str | None
 
 
 class BadRequestError(ValueError):
-    """A request line that names no file to transcribe."""
+    pass
 
 
+# The cause on a single line, however the exception formatted it.
+#
+# json.dumps would escape a newline anyway, so the protocol is never at risk;
+# this is for whoever reads the cause. CUDA and PyAV errors can span lines, and
+# a client that logs the string should log one readable sentence.
 def _one_line(cause: str) -> str:
-    """The cause on a single line, however the exception formatted it.
-
-    json.dumps would escape a newline anyway, so the protocol is never at risk;
-    this is for whoever reads the cause. CUDA and PyAV errors can span lines, and
-    a client that logs the string should log one readable sentence.
-    """
     return " ".join(cause.split()) or "unknown error"
 
 
@@ -53,47 +50,48 @@ def _line(payload: dict[str, object]) -> str:
 
 
 def ready_line(resolved: Backend, repo: str) -> str:
-    """The first line, once the model is in memory and requests can come."""
     return _line({"ready": True, "device": resolved.device, "compute_type": resolved.compute_type, "model": repo})
 
 
+# The first and only line when the model could not be loaded.
 def not_ready_line(cause: str) -> str:
-    """The first and only line when the model could not be loaded."""
     return _line({"ready": False, "error": _one_line(cause)})
 
 
+# The reply for a file transcribed. An empty list is the VAD finding no speech.
+#
+# Empty is an answer here, not the error the one-shot command makes of it: the
+# one-shot refuses to write an empty transcript over a file, and a window of a
+# call where nobody spoke has no file to protect.
 def segments_line(segments: list[Segment]) -> str:
-    """The reply for a file transcribed. An empty list is the VAD finding no speech.
-
-    Empty is an answer here, not the error the one-shot command makes of it: the
-    one-shot refuses to write an empty transcript over a file, and a window of a
-    call where nobody spoke has no file to protect.
-    """
     return _line({"segments": [segment_fields(segment) for segment in segments]})
 
 
+# The reply for a request that failed. The server carries on with the next.
 def error_line(cause: str) -> str:
-    """The reply for a request that failed. The server carries on with the next."""
     return _line({"error": _one_line(cause)})
 
 
+# Read one request line. Keys other than `audio` and `language` are ignored.
+#
+# Raises:
+#     BadRequestError: the line is not a JSON object with an `audio` path.
 def parse_request(line: str) -> Request:
-    """Read one request line. Keys other than `audio` and `language` are ignored.
-
-    Raises:
-        BadRequestError: the line is not a JSON object with an `audio` path.
-    """
     try:
         request = json.loads(line)
     except json.JSONDecodeError as exc:
-        raise BadRequestError(f"request is not JSON ({exc})") from exc
+        message = f"request is not JSON ({exc})"
+        raise BadRequestError(message) from exc
     if not isinstance(request, dict):
-        raise BadRequestError("request is not a JSON object")
+        message = "request is not a JSON object"
+        raise BadRequestError(message)
     audio = request.get("audio")
     if not isinstance(audio, str) or not audio:
-        raise BadRequestError('request has no "audio" path')
+        message = 'request has no "audio" path'
+        raise BadRequestError(message)
     language = request.get("language")
     if language is not None and not isinstance(language, str):
-        raise BadRequestError('"language" is neither a language code nor null')
+        message = '"language" is neither a language code nor null'
+        raise BadRequestError(message)
     # An empty code is read as no code: "detect", the same as null or absent.
     return Request(audio=Path(audio), language=language or None)

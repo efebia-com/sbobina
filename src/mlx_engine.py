@@ -1,24 +1,23 @@
-"""Whisper on an Apple Silicon GPU through mlx-whisper: what `transcribe.load` builds when the backend is MLX.
-
-faster-whisper runs on CTranslate2, which has no Metal backend, so on a Mac it only
-ever had the CPU. Measured on an M4 Pro on 10/12/2026, on a 9-minute phone call and
-a 2-minute video: large-v3 in float32 on the CPU went at 1.2x realtime; the same
-checkpoint through mlx-whisper on the GPU at 14-15x, and turbo at 28-36x.
-
-faster-whisper keeps what is not the model: decoding the file (PyAV, where
-mlx-whisper would run an `ffmpeg` binary a Mac may not have) and the Silero VAD,
-with its options and its way of putting the timestamps back on the original
-timeline. So `--no-vad` and the times in an SRT mean the same on every backend.
-
-Two differences remain, both mlx-whisper's: it has no beam search, so decoding is
-greedy where faster-whisper searches five beams, and it returns a file's segments
-all at once, so the progress bar fills only at the end.
-"""
+# Whisper on an Apple Silicon GPU through mlx-whisper: what `transcribe.load` builds when the
+# backend is MLX.
+#
+# faster-whisper runs on CTranslate2, which has no Metal backend, so on a Mac it only
+# ever had the CPU. Measured on an M4 Pro on 10/12/2026: large-v3 in float32 on the CPU
+# went at 1.2x realtime; the same checkpoint through mlx-whisper on the GPU at 14-15x, and
+# turbo at 28-36x.
+#
+# faster-whisper keeps what is not the model: decoding the file (PyAV, where
+# mlx-whisper would run an `ffmpeg` binary a Mac may not have) and the Silero VAD,
+# with its options and its way of putting the timestamps back on the original
+# timeline. So `--no-vad` and the times in an SRT mean the same on every backend.
+#
+# Two differences remain, both mlx-whisper's: it has no beam search, so decoding is
+# greedy where faster-whisper searches five beams, and it returns a file's segments
+# all at once, so the progress bar fills only at the end.
 
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypeAlias
 
 import numpy as np
 
@@ -28,29 +27,26 @@ import backend as backend_module
 SAMPLE_RATE = 16000
 
 
+# A segment as the engine reads it (transcribe._Spoken), on the original timeline.
 @dataclass(frozen=True)
 class Spoken:
-    """A segment as the engine reads it (transcribe._Spoken), on the original timeline."""
-
     start: float
     end: float
     text: str
 
 
+# What the file is, as the engine reads it (transcribe._Heard).
 @dataclass(frozen=True)
 class Heard:
-    """What the file is, as the engine reads it (transcribe._Heard)."""
-
     language: str
     language_probability: float
     duration: float
 
 
-Decode: TypeAlias = Callable[[str, str | None], tuple[Iterable[Spoken], Heard]]
+type Decode = Callable[[str, str | None], tuple[Iterable[Spoken], Heard]]
 
 
 def load(repo: str, compute_type: str, *, vad: bool, model_dir: Path | None) -> Decode:
-    """Load *repo* onto the GPU and return what transcribes one file with it."""
     # faster_whisper loads ctranslate2, which comes after cuda_libs.register()
     # everywhere in the package, Mac or not (backend.ensure_available).
     backend_module.ensure_available()
@@ -69,12 +65,11 @@ def load(repo: str, compute_type: str, *, vad: bool, model_dir: Path | None) -> 
     # finds it in the same holder, which keeps one model by path, for every file.
     model = ModelHolder.get_model(path, dtype)
 
+    # The language of the first 30 s and its probability, as mlx_whisper.transcribe detects it.
+    #
+    # Done here rather than left to transcribe(), which detects it too but does
+    # not say how sure it was: the CLI questions a guess below 50% out loud.
     def detect(audio: np.ndarray) -> tuple[str, float]:
-        """The language of the first 30 s and its probability, as mlx_whisper.transcribe detects it.
-
-        Done here rather than left to transcribe(), which detects it too but does
-        not say how sure it was: the CLI questions a guess below 50% out loud.
-        """
         if not model.is_multilingual:
             return "en", 1.0
         mel = log_mel_spectrogram(audio[:N_SAMPLES], n_mels=model.dims.n_mels)

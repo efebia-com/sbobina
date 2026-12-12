@@ -64,8 +64,9 @@ logger-objects = []
 
 # --- Project-specific file/path exceptions: add only with human approval. ---
 # Approved (11/12/2026), E1: CTranslate2 may only be imported after cuda_libs.register(), and MLX exists on
-# Apple Silicon only, so the modules that load them import them inside functions. These are the three files that do it
-# today; step 1c moves the entries to the files the loaders end up in.
+# Apple Silicon only (the NVIDIA wheels, pynvml included, are absent there), so the modules that load them import
+# them inside functions. These are the three files that do it today; step 1c moves the entries to the files the
+# loaders end up in.
 "src/backend.py" = ["PLC0415"]
 "src/mlx_engine.py" = ["PLC0415"]
 "src/transcribe.py" = ["PLC0415"]

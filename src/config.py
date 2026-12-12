@@ -1,19 +1,16 @@
-"""Paths, model aliases and defaults. No logic, only constants."""
-
 import os
 import sys
 from pathlib import Path
 
 
+# Where sbobina keeps logs and models, following each OS convention.
+#
+# A tool that only ever runs on Linux can hardcode ~/.config. Not here: on
+# Windows ~/.config is a directory that means nothing to anyone (and that no
+# system backup considers), and on macOS the convention is
+# ~/Library/Application Support. Picking the wrong directory breaks nothing,
+# but it leaves files where the user will never find them again.
 def _state_dir() -> Path:
-    """Where sbobina keeps logs and models, following each OS convention.
-
-    A tool that only ever runs on Linux can hardcode ~/.config. Not here: on
-    Windows ~/.config is a directory that means nothing to anyone (and that no
-    system backup considers), and on macOS the convention is
-    ~/Library/Application Support. Picking the wrong directory breaks nothing,
-    but it leaves files where the user will never find them again.
-    """
     if sys.platform == "win32":
         base = os.environ.get("LOCALAPPDATA")
         if base:
@@ -38,7 +35,7 @@ LOG_DIR = STATE_DIR / "logs"
 #
 # `large-v3-turbo` and `large-v3` are duplicates on purpose: they are what the
 # checkpoints are actually called on Hugging Face and in every tutorial, so they
-# are the first thing a colleague types. Without them the answer was
+# are the first thing anyone types. Without them the answer was
 # UnknownModelError, which sends someone off to hunt for the list of aliases
 # instead of transcribing. The short names stay because they are what you want to
 # type twice a day.

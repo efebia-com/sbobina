@@ -1,11 +1,11 @@
-"""The only module that prints. Everything else returns data."""
+# The only module that prints. Everything else returns data.
 
 import io
 import signal
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TextIO
+from typing import NoReturn, TextIO
 
 import rich_click as click
 
@@ -32,6 +32,18 @@ console = Console(stderr=True)
 # Write to stdout instead of a file: handy for `sbobina x.m4a -o - | pbcopy`.
 STDOUT = "-"
 
+_HELP = """Transcribe an audio or video file with Whisper.
+
+Examples:
+    sbobina meeting.m4a
+
+    sbobina lecture.mp4 -l en -f srt
+
+    sbobina interview.wav -o - | pbcopy
+
+    sbobina --serve --batch-size 1
+"""
+
 # Below this, an auto-detected language is worth questioning out loud. Whisper
 # transcribing Italian audio as if it were English does not fail — it returns
 # fluent nonsense, which is far worse than an error, and the confidence score is
@@ -41,45 +53,41 @@ _LOW_CONFIDENCE = 0.5
 
 @dataclass(frozen=True)
 class RunResult:
-    """What one transcription produced. A named triple beats a bare tuple."""
-
     segments: list[Segment]
     duration: float
     elapsed: float
 
 
-def _fail(message: str) -> None:
+def _fail(message: str) -> NoReturn:
     console.print(f"[bold red]error[/] {message}")
     sys.exit(1)
 
 
+# A one-line cause the user can act on.
+#
+# PyAV's exceptions stringify to the file name alone: `str()` on the
+# InvalidDataError raised for something ffmpeg cannot parse hands back the path
+# that was just typed and nothing else. The actual sentence ("Invalid data
+# found when processing input") lives in `strerror`, which OSError-shaped
+# exceptions carry and plain ones do not.
 def _reason(exc: Exception) -> str:
-    """A one-line cause the user can act on.
-
-    PyAV's exceptions stringify to the file name alone: `str()` on the
-    InvalidDataError raised for something ffmpeg cannot parse hands back the path
-    that was just typed and nothing else. The actual sentence ("Invalid data
-    found when processing input") lives in `strerror`, which OSError-shaped
-    exceptions carry and plain ones do not.
-    """
     strerror = getattr(exc, "strerror", None)
     return str(strerror) if strerror else str(exc)
 
 
+# The line telling the user what is about to happen.
+#
+# It is the first thing to ask when it is "dead slow": nine times out of ten
+# this line says `cpu` and the question has already been answered.
 def _describe(resolved: backend_module.Backend) -> None:
-    """The line telling the user what is about to happen.
-
-    It is the first thing you ask a colleague when "it's dead slow": nine times
-    out of ten this line says `cpu` and the question has already been answered.
-    """
     where = resolved.gpu_name or resolved.device.upper()
     console.print(f"[dim]backend[/] {where} · {resolved.compute_type}")
     if resolved.note:
         console.print(f"[yellow]note[/] {resolved.note}")
 
 
+# None means stdout.
 def _output_path(audio: Path, output: str | None, output_format: str) -> Path | None:
-    """None means stdout."""
     if output == STDOUT:
         return None
     if output:
@@ -87,13 +95,12 @@ def _output_path(audio: Path, output: str | None, output_format: str) -> Path | 
     return audio.with_suffix(f".{output_format}")
 
 
+# Say it *before* decoding, not after.
+#
+# The report line at the end already names the file it wrote, but by then the
+# old one is gone. On an hour-long recording the useful moment to learn that
+# `meeting.txt` already exists is the moment there is still time to hit Ctrl-C.
 def _warn_if_overwriting(destination: Path | None) -> None:
-    """Say it *before* decoding, not after.
-
-    The report line at the end already names the file it wrote, but by then the
-    old one is gone. On an hour-long recording the useful moment to learn that
-    `meeting.txt` already exists is the moment there is still time to hit Ctrl-C.
-    """
     if destination is not None and destination.exists():
         console.print(f"[yellow]note[/] {destination} exists and will be overwritten")
 
@@ -156,7 +163,6 @@ def _note_language(event: Started, options: Options) -> None:
 
 
 def _run(audio: Path, options: Options, resolved: backend_module.Backend) -> RunResult:
-    """Consume the events while drawing the bar."""
     columns = (
         TextColumn("[progress.description]{task.description}"),
         BarColumn(),
@@ -191,33 +197,31 @@ def _run(audio: Path, options: Options, resolved: backend_module.Backend) -> Run
     return RunResult(segments=segments, duration=duration, elapsed=elapsed)
 
 
+# The closing line, and it only ever describes a transcript that exists.
+#
+# The empty case used to be handled here, which was one line too late: `_write`
+# had already truncated the destination to a newline by the time this function
+# said "no speech detected". It now belongs to the guard in `main()`, which runs
+# before anything is written.
 def _report(result: RunResult, destination: Path | None) -> None:
-    """The closing line, and it only ever describes a transcript that exists.
-
-    The empty case used to be handled here, which was one line too late: `_write`
-    had already truncated the destination to a newline by the time this function
-    said "no speech detected". It now belongs to the guard in `main()`, which runs
-    before anything is written.
-    """
     fast = result.elapsed > 0 and result.duration > 0
     speed = f" · {result.duration / result.elapsed:.0f}x realtime" if fast else ""
     where = "stdout" if destination is None else str(destination)
     console.print(f"[green]done[/] {len(result.segments)} segments in {result.elapsed:.0f}s{speed} → [bold]{where}[/]")
 
 
+# Stop at the options that describe a run --serve is not.
+#
+# --serve takes each file and its language from stdin and answers on stdout, so
+# a file argument, a destination, a format or a language on the command line
+# could only be ignored — and an option ignored without a word is the trap
+# `Options(device="cpu")` once was. --lang in particular is refused rather than
+# kept as a default for requests that name no language: `"language": null`
+# already means "detect", and a default would give it a second meaning that
+# depends on how the server happened to be started.
 def _refuse_alongside_serve(
     context: click.RichContext, *, audio: Path | None, output: str | None, language: str | None, check: bool
 ) -> None:
-    """Stop at the options that describe a run --serve is not.
-
-    --serve takes each file and its language from stdin and answers on stdout, so
-    a file argument, a destination, a format or a language on the command line
-    could only be ignored — and an option ignored without a word is the trap
-    `Options(device="cpu")` once was. --lang in particular is refused rather than
-    kept as a default for requests that name no language: `"language": null`
-    already means "detect", and a default would give it a second meaning that
-    depends on how the server happened to be started.
-    """
     # -f has a default, so its value cannot tell `-f txt` from no -f at all. Where
     # the value came from can.
     given = {
@@ -232,30 +236,29 @@ def _refuse_alongside_serve(
         _fail(f"--serve reads each file and its language from stdin and answers on stdout: drop {', '.join(conflicts)}")
 
 
+# Let SIGTERM and SIGINT end --serve on the spot, mid-transcription included.
+#
+# Python turns SIGINT into a KeyboardInterrupt, and a Python-level handler only
+# runs between two bytecodes: during a call into C, which is where a server
+# spends its time (CTranslate2 decoding a window), the signal waits for the call
+# to return — the signal module documents exactly this. The default action ends
+# the process at once, and nothing is lost by it: every reply has already gone
+# out flushed, and the model's VRAM goes back to the driver with the process.
+# SIGTERM is at the default already unless a library has changed it; setting it
+# here makes that independent of the libraries.
 def _die_on_signals() -> None:
-    """Let SIGTERM and SIGINT end --serve on the spot, mid-transcription included.
-
-    Python turns SIGINT into a KeyboardInterrupt, and a Python-level handler only
-    runs between two bytecodes: during a call into C, which is where a server
-    spends its time (CTranslate2 decoding a window), the signal waits for the call
-    to return — the signal module documents exactly this. The default action ends
-    the process at once, and nothing is lost by it: every reply has already gone
-    out flushed, and the model's VRAM goes back to the driver with the process.
-    SIGTERM is at the default already unless a library has changed it; setting it
-    here makes that independent of the libraries.
-    """
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, signal.SIG_DFL)
 
 
+# One protocol line, flushed: the client is blocked until it arrives.
 def _reply(replies: TextIO, line: str) -> None:
-    """One protocol line, flushed: the client is blocked until it arrives."""
     replies.write(line + "\n")
     replies.flush()
 
 
+# The reply to one request line. It does not raise: one bad window must not end the call.
 def _answer(engine: Engine, line: str) -> str:
-    """The reply to one request line. It does not raise: one bad window must not end the call."""
     try:
         request = serve_module.parse_request(line)
     except serve_module.BadRequestError as exc:
@@ -265,23 +268,22 @@ def _answer(engine: Engine, line: str) -> str:
     try:
         events = engine.transcribe(request.audio, request.language)
         segments = [event.segment for event in events if isinstance(event, Decoded)]
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         # The one-shot path's boundary, one file wide: a file ffmpeg cannot open,
         # a language code Whisper does not know, a CUDA out of memory. The
         # traceback goes to the log, the reply carries the reason, and the next
         # request still finds the model loaded.
-        log.exception("transcription failed", audio=str(request.audio))
+        log.exception("transcription failed")
         return serve_module.error_line(_reason(exc))
     return serve_module.segments_line(segments)
 
 
+# --serve: load the model once, then one reply per request line until stdin closes.
+#
+# A failure to load is told both ways: as the not-ready line, for the program
+# waiting on stdout, and as the usual error line on stderr, for a person who
+# started the server by hand.
 def _serve(options: Options, device: str, compute_type: str) -> None:
-    """--serve: load the model once, then one reply per request line until stdin closes.
-
-    A failure to load is told both ways: as the not-ready line, for the program
-    waiting on stdout, and as the usual error line on stderr, for a person who
-    started the server by hand.
-    """
     _die_on_signals()
     for stream in (sys.stdin, sys.stdout):
         # The reason _write gives: on Windows a redirected stream falls back to
@@ -301,13 +303,12 @@ def _serve(options: Options, device: str, compute_type: str) -> None:
         resolved = backend_module.resolve(device, compute_type)
         _describe(resolved)
         engine = load(options, resolved)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         # Best-effort boundary, as in the one-shot path: a compute type the card
         # does not have, an unknown model, a download that fails, VRAM that is not there.
         log.exception("serve could not load the model", model=options.model)
         _reply(replies, serve_module.not_ready_line(_reason(exc)))
         _fail(f"{_reason(exc)}  [dim](details in {LOG_DIR / 'sbobina.log'})[/]")
-        return
 
     _reply(replies, serve_module.ready_line(resolved, engine.repo))
     log.info("serving", repo=engine.repo, device=resolved.device, compute_type=resolved.compute_type)
@@ -316,7 +317,7 @@ def _serve(options: Options, device: str, compute_type: str) -> None:
     log.info("stdin closed, serve done")
 
 
-@click.command()
+@click.command(help=_HELP)
 @click.argument("audio", type=click.Path(exists=True, dir_okay=False, path_type=Path), required=False)
 @click.option("-o", "--output", default=None, help=f"Destination file ('{STDOUT}' for stdout).")
 @click.option(
@@ -370,16 +371,16 @@ def _serve(options: Options, device: str, compute_type: str) -> None:
 )
 # package_name spelled out: `rich_click.version_option` is its own function, not
 # a re-export of click's, so click's frame-walking autodetection lands on
-# `rich_click.decorators` and prints the version of rich-click. The project is
-# about to be read by colleagues who will open issues, and the first line of every
-# one of them would name a version that does not exist — and that moves on its own
-# whenever `uv lock` updates rich-click.
+# `rich_click.decorators` and prints the version of rich-click. The first line of
+# every bug report would then name a version that does not exist — and that moves
+# on its own whenever `uv lock` updates rich-click.
 @click.version_option(package_name="sbobina")
 @click.pass_context
-# One return per way the command can end, each right after the line that says
-# why; splitting them across helpers would hide the order they are checked in.
-def main(  # noqa: PLR0911
+# click maps every option to one parameter of this function: the number of parameters is the
+# command's interface, not a structural flaw (PLR0913). Keyword-only, as click passes them.
+def main(  # noqa: PLR0913
     context: click.RichContext,
+    *,
     audio: Path | None,
     output: str | None,
     output_format: str,
@@ -393,17 +394,6 @@ def main(  # noqa: PLR0911
     check: bool,
     serve: bool,
 ) -> None:
-    """Transcribe an audio or video file with Whisper.
-
-    Examples:
-        sbobina meeting.m4a
-
-        sbobina lecture.mp4 -l en -f srt
-
-        sbobina interview.wav -o - | pbcopy
-
-        sbobina --serve --batch-size 1
-    """
     setup_logging(LOG_DIR)
 
     if serve:
@@ -416,14 +406,12 @@ def main(  # noqa: PLR0911
         resolved = backend_module.resolve(device, compute_type)
     except backend_module.UnsupportedComputeTypeError as exc:
         _fail(str(exc))
-        return
 
     _describe(resolved)
     if check:
         return
     if audio is None:
         _fail("no file to transcribe (use --check for diagnosis only)")
-        return
 
     destination = _output_path(audio, output, output_format)
     _warn_if_overwriting(destination)
@@ -432,13 +420,12 @@ def main(  # noqa: PLR0911
 
     try:
         result = _run(audio, options, resolved)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         # Best-effort boundary facing the world: a non-existent model, a file
         # ffmpeg cannot open, exhausted VRAM all land here. The traceback is
         # already in the log; the user needs the reason, not the stack.
-        log.exception("transcription failed", audio=str(audio))
+        log.exception("transcription failed")
         _fail(f"{audio.name}: {_reason(exc)}  [dim](details in {LOG_DIR / 'sbobina.log'})[/]")
-        return
 
     if not result.segments:
         # Nothing to write, so nothing is written, and the exit code says so.
@@ -452,7 +439,6 @@ def main(  # noqa: PLR0911
         # to distrust a tool that prints an error, never one that exits 0.
         untouched = "" if destination is None else f", {destination} left untouched"
         _fail(f"{audio.name}: no speech detected{untouched}")
-        return
 
     try:
         _write(formats.render(result.segments, output_format), destination)
@@ -471,9 +457,8 @@ def main(  # noqa: PLR0911
         # `_run` and stops there, so a read-only destination, a path that is a
         # directory or a full disk used to answer an hour of transcription with a
         # raw Python traceback.
-        log.exception("write failed", destination=str(destination))
+        log.exception("write failed")
         _fail(f"cannot write {destination}: {_reason(exc)}")
-        return
 
     _report(result, destination)
 

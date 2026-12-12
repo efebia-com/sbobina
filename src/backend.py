@@ -1,13 +1,11 @@
-"""Picks device and compute type. The only module that knows what the machine is.
-
-The whole point of this project is that the user passes no flags: the same
-command line must do the right thing on a GTX 1050 Ti, on an RTX 5090, on a
-MacBook and on a laptop with no GPU at all. There are two real decisions, and
-both live here.
-"""
+# Picks device and compute type. The only module that knows what the machine is.
+#
+# The whole point of this project is that the user passes no flags: the same
+# command line must do the right thing on a GTX 1050 Ti, on an RTX 5090, on a
+# MacBook and on a laptop with no GPU at all. There are two real decisions, and
+# both live here.
 
 import platform
-import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -54,8 +52,6 @@ MLX_PREFERENCE = ("float16", "float32")
 
 @dataclass(frozen=True)
 class Backend:
-    """How the model will run, already resolved and ready to print."""
-
     device: str
     compute_type: str
     gpu_name: str | None
@@ -63,41 +59,38 @@ class Backend:
 
 
 class UnsupportedComputeTypeError(ValueError):
-    """The compute type asked for by hand does not exist on this device."""
+    pass
 
 
+# CTranslate2, imported only after the CUDA libraries have been registered.
+#
+# The order is mandatory, and an early import fails in a way that looks like
+# anything but a missing library — differently on each platform. The whole
+# story is in the comment at the top of cuda_libs, and it lives there only: a second
+# copy of it here is a second copy to keep true.
 def _ctranslate2() -> ModuleType:
-    """CTranslate2, imported only after the CUDA libraries have been registered.
-
-    The order is mandatory, and an early import fails in a way that looks like
-    anything but a missing library — differently on each platform. The whole
-    story is in the cuda_libs module docstring, and it lives there only: a second
-    copy of it here is a second copy to keep true.
-    """
     cuda_libs.register()
     import ctranslate2
 
     return ctranslate2
 
 
+# Guarantee that importing ctranslate2 downstream will find its CUDA libraries.
+#
+# Separate from `_ctranslate2()` because the callers want different things.
+# transcribe.py needs the *ordering guarantee* before it imports faster-whisper,
+# not the module itself: handing it a `ModuleType` would be handing it a value
+# with no type information, to be discarded on the next line.
 def ensure_available() -> None:
-    """Guarantee that importing ctranslate2 downstream will find its CUDA libraries.
-
-    Separate from `_ctranslate2()` because the callers want different things.
-    transcribe.py needs the *ordering guarantee* before it imports faster-whisper,
-    not the module itself: handing it a `ModuleType` would be handing it a value
-    with no type information, to be discarded on the next line.
-    """
     _ctranslate2()
 
 
+# Resolve `auto` into the best compute type *this* device actually supports.
+#
+# Deliberately a pure function: touching the hardware happens in `resolve()`, so
+# the selection policy can be tested without owning that card — which is exactly
+# the situation, given the tool has to run on cards we do not have.
 def choose_compute_type(device: str, requested: str, supported: set[str]) -> str:
-    """Resolve `auto` into the best compute type *this* device actually supports.
-
-    Deliberately a pure function: touching the hardware happens in `resolve()`, so
-    the selection policy can be tested without owning that card — which is exactly
-    the situation, given the tool has to run on cards we do not have.
-    """
     if requested != COMPUTE_AUTO:
         if requested not in supported:
             available = ", ".join(sorted(supported)) or "none"
@@ -113,45 +106,47 @@ def choose_compute_type(device: str, requested: str, supported: set[str]) -> str
     # This should not happen: CTranslate2 always advertises at least float32. If
     # it does, the install is broken and that needs saying, not working around.
     available = ", ".join(sorted(supported)) or "none"
-    raise UnsupportedComputeTypeError(f"no usable compute type on {device}; available: {available}")
+    message = f"no usable compute type on {device}; available: {available}"
+    raise UnsupportedComputeTypeError(message)
 
 
 def _cuda_device_count(ctranslate2: ModuleType) -> int:
     try:
         return ctranslate2.get_cuda_device_count()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         # Without an NVIDIA driver the call may raise instead of answering zero.
         # "I have no GPU" is a legitimate answer, not an error to propagate.
         log.info("cuda device count failed", error=str(exc))
         return 0
 
 
+# The first GPU's name according to NVML, the library the NVIDIA driver ships, or None.
+#
+# Only feeds the line sbobina prints and the log. Best-effort in the strict sense: NVML
+# may fail to load on a machine whose GPU works, and then we print one line less. It is
+# imported here because the wheel is not installed on macOS. It replaces a call to
+# nvidia-smi, which needed a subprocess and a binary that may not be on the PATH.
 def _gpu_name() -> str | None:
-    """The first GPU's name according to nvidia-smi, or None.
+    import pynvml
 
-    Only feeds the line sbobina prints and the log. Best-effort in the strict
-    sense: nvidia-smi may be missing from the PATH even on a machine with a
-    perfectly working GPU, and in that case we print one line less.
-    """
-    binary = shutil.which("nvidia-smi")
-    if not binary:
+    try:
+        pynvml.nvmlInit()
+    except pynvml.NVMLError:
         return None
     try:
-        result = subprocess.run(
-            [binary, "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True, timeout=5, check=True
-        )
-    except OSError, subprocess.SubprocessError:
+        # NVML hands the name back as bytes.
+        return pynvml.nvmlDeviceGetName(pynvml.nvmlDeviceGetHandleByIndex(0)).decode()
+    except pynvml.NVMLError:
         return None
-    first = result.stdout.strip().splitlines()
-    return first[0].strip() if first else None
+    finally:
+        pynvml.nvmlShutdown()
 
 
+# Whether mlx-whisper can run here: an Apple Silicon Mac, with MLX installed and Metal answering.
+#
+# MLX is installed on Apple Silicon only (the marker on the dependency), so
+# everywhere else the import fails and the answer is no.
 def _apple_gpu() -> bool:
-    """Whether mlx-whisper can run here: an Apple Silicon Mac, with MLX installed and Metal answering.
-
-    MLX is installed on Apple Silicon only (the marker on the dependency), so
-    everywhere else the import fails and the answer is no.
-    """
     if sys.platform != "darwin" or platform.machine() != "arm64":
         return False
     try:
@@ -161,8 +156,9 @@ def _apple_gpu() -> bool:
     return mx.metal.is_available()
 
 
+# The Mac's chip according to sysctl ("Apple M4 Pro"), or None. Only feeds the printed line, like
+# `_gpu_name`.
 def _apple_chip() -> str | None:
-    """The Mac's chip according to sysctl ("Apple M4 Pro"), or None. Only feeds the printed line, like `_gpu_name`."""
     try:
         result = subprocess.run(
             ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"],
@@ -177,7 +173,6 @@ def _apple_chip() -> str | None:
 
 
 def resolve(device: str = DEVICE_AUTO, compute_type: str = COMPUTE_AUTO) -> Backend:
-    """Decide device and compute type by asking the machine."""
     note = None
     if device in (DEVICE_AUTO, DEVICE_MLX) and _apple_gpu():
         resolved_device = DEVICE_MLX

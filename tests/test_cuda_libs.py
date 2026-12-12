@@ -3,23 +3,25 @@ import ctypes
 import os
 import sys
 import sysconfig
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 import cuda_libs
 
 
+# `register()` is @cache'd on purpose, so every test has to make it run again.
 @pytest.fixture(autouse=True)
-def _forget_the_registration():
-    """`register()` is @cache'd on purpose, so every test has to make it run again."""
+def _forget_the_registration() -> Iterator[None]:
     cuda_libs.register.cache_clear()
     yield
     cuda_libs.register.cache_clear()
 
 
-def _fake_wheel(tmp_path, package, subdir, names):
-    """A venv nvidia-* wheel, with empty files standing in for the shared libraries."""
+# A venv nvidia-* wheel, with empty files standing in for the shared libraries.
+def _fake_wheel(tmp_path: Path, package: str, subdir: str, names: tuple[str, ...]) -> Path:
     directory = tmp_path / "nvidia" / package / subdir
     directory.mkdir(parents=True)
     for name in names:
@@ -27,25 +29,27 @@ def _fake_wheel(tmp_path, package, subdir, names):
     return directory
 
 
-def _record_loads(monkeypatch, tmp_path):
-    """Capture the ctypes.CDLL calls instead of really loading the empty files."""
-    calls = []
+def _record_loads(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[tuple[str, dict[str, Any]]]:
+    calls: list[tuple[str, dict[str, Any]]] = []
     monkeypatch.setattr(ctypes, "CDLL", lambda path, **kwargs: calls.append((path, kwargs)))
     monkeypatch.setattr(sysconfig, "get_paths", lambda: {"purelib": str(tmp_path)})
     return calls
 
 
-def test_without_the_nvidia_folder_there_is_nothing_to_register(monkeypatch, tmp_path):
-    """This is the macOS case, where the NVIDIA wheels are not installed.
-
-    It must return an empty list, not raise: that path ends on CPU, which is slow
-    but correct.
-    """
+# This is the macOS case, where the NVIDIA wheels are not installed.
+#
+# It must return an empty list, not raise: that path ends on CPU, which is slow
+# but correct.
+def test_without_the_nvidia_folder_there_is_nothing_to_register(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     monkeypatch.setattr(sysconfig, "get_paths", lambda: {"purelib": str(tmp_path)})
     assert cuda_libs.nvidia_lib_dirs() == []
 
 
-def test_both_the_linux_lib_dirs_and_the_windows_bin_dirs_are_found(monkeypatch, tmp_path):
+def test_both_the_linux_lib_dirs_and_the_windows_bin_dirs_are_found(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     (tmp_path / "nvidia" / "cuda_nvrtc" / "lib").mkdir(parents=True)
     (tmp_path / "nvidia" / "cublas" / "bin").mkdir(parents=True)
     (tmp_path / "nvidia" / "cublas" / "include").mkdir(parents=True)
@@ -55,19 +59,20 @@ def test_both_the_linux_lib_dirs_and_the_windows_bin_dirs_are_found(monkeypatch,
     assert found == {"cuda_nvrtc/lib", "cublas/bin"}
 
 
-def test_on_windows_cublas_is_preloaded_by_absolute_path_not_left_to_add_dll_directory(monkeypatch, tmp_path):
-    """The whole Windows GPU path hangs on this preload.
-
-    CTranslate2 resolves cuBLAS at runtime with a bare `LoadLibraryA("cublas64_12.dll")`,
-    and a flagless LoadLibraryA never consults the directories `os.add_dll_directory`
-    registers. Loading the DLLs ourselves by absolute path puts them in the process
-    module list, where that call finds them by base name. Without it, GPU on Windows
-    only works for whoever installed the CUDA Toolkit — which is the exact thing this
-    module exists to avoid.
-    """
+# The whole Windows GPU path hangs on this preload.
+#
+# CTranslate2 resolves cuBLAS at runtime with a bare `LoadLibraryA("cublas64_12.dll")`,
+# and a flagless LoadLibraryA never consults the directories `os.add_dll_directory`
+# registers. Loading the DLLs ourselves by absolute path puts them in the process
+# module list, where that call finds them by base name. Without it, GPU on Windows
+# only works for whoever installed the CUDA Toolkit — which is the exact thing this
+# module exists to avoid.
+def test_on_windows_cublas_is_preloaded_by_absolute_path_not_left_to_add_dll_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     bin_dir = _fake_wheel(tmp_path, "cublas", "bin", ("cublasLt64_12.dll", "cublas64_12.dll"))
     calls = _record_loads(monkeypatch, tmp_path)
-    monkeypatch.setattr(os, "add_dll_directory", lambda path: None, raising=False)
+    monkeypatch.setattr(os, "add_dll_directory", lambda _path: None, raising=False)
     monkeypatch.setattr(sys, "platform", "win32")
 
     cuda_libs.register()
@@ -75,14 +80,15 @@ def test_on_windows_cublas_is_preloaded_by_absolute_path_not_left_to_add_dll_dir
     assert [path for path, _ in calls] == [str(bin_dir / "cublasLt64_12.dll"), str(bin_dir / "cublas64_12.dll")]
 
 
-def test_on_windows_the_dll_directories_are_registered_as_well_as_preloaded(monkeypatch, tmp_path):
-    """`add_dll_directory` is not enough, but it is not useless either: it covers the
-    static import chain of the compiled extension. Dropping it while adding the preload
-    would trade one half-fix for another.
-    """
+# `add_dll_directory` is not enough, but it is not useless either: it covers the
+# static import chain of the compiled extension. Dropping it while adding the preload
+# would trade one half-fix for another.
+def test_on_windows_the_dll_directories_are_registered_as_well_as_preloaded(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     bin_dir = _fake_wheel(tmp_path, "cublas", "bin", ("cublasLt64_12.dll", "cublas64_12.dll"))
     _record_loads(monkeypatch, tmp_path)
-    registered = []
+    registered: list[str] = []
     monkeypatch.setattr(os, "add_dll_directory", registered.append, raising=False)
     monkeypatch.setattr(sys, "platform", "win32")
 
@@ -91,13 +97,14 @@ def test_on_windows_the_dll_directories_are_registered_as_well_as_preloaded(monk
     assert registered == [str(bin_dir)]
 
 
-def test_on_linux_cublaslt_is_preloaded_before_cublas_and_with_rtld_global(monkeypatch, tmp_path):
-    """Two invariants of the POSIX preload, both easy to break by tidying.
-
-    Order: cuBLAS depends on cuBLASLt, so the dependency has to be in memory first.
-    RTLD_GLOBAL: without it the SONAME stays private to our own handle, and the dlopen
-    CTranslate2 does later finds nothing — the preload becomes a no-op that looks fine.
-    """
+# Two invariants of the POSIX preload, both easy to break by tidying.
+#
+# Order: cuBLAS depends on cuBLASLt, so the dependency has to be in memory first.
+# RTLD_GLOBAL: without it the SONAME stays private to our own handle, and the dlopen
+# CTranslate2 does later finds nothing — the preload becomes a no-op that looks fine.
+def test_on_linux_cublaslt_is_preloaded_before_cublas_and_with_rtld_global(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     lib_dir = _fake_wheel(tmp_path, "cublas", "lib", ("libcublasLt.so.12", "libcublas.so.12"))
     calls = _record_loads(monkeypatch, tmp_path)
     monkeypatch.setattr(sys, "platform", "linux")
@@ -108,14 +115,33 @@ def test_on_linux_cublaslt_is_preloaded_before_cublas_and_with_rtld_global(monke
     assert all(kwargs["mode"] == ctypes.RTLD_GLOBAL for _, kwargs in calls)
 
 
-def test_cudnn_is_not_preloaded_on_any_platform_because_ctranslate2_stopped_needing_it():
-    """CT2 4.6.3 reimplemented Conv1d in pure CUDA and made cuDNN optional; 4.8.2, the
-    version we lock, names it in no binary. The cuDNN wheel left pyproject,
-    so a preload entry here would hunt for a library the venv no longer installs — and
-    the two have to move together or the preload logs a failure on every run.
-    """
-    preloaded = cuda_libs._PRELOAD_POSIX + cuda_libs._PRELOAD_WINDOWS
-    assert [name for name in preloaded if "cudnn" in name.lower()] == []
+# CT2 4.6.3 reimplemented Conv1d in pure CUDA and made cuDNN optional; 4.8.2, the
+# version we lock, names it in no binary. The cuDNN wheel left pyproject,
+# so a preload entry here would hunt for a library the venv no longer installs — and
+# the two have to move together or the preload logs a failure on every run.
+def test_cudnn_is_not_preloaded_on_any_platform_because_ctranslate2_stopped_needing_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # A venv that still carries cuDNN beside cuBLAS: a preload entry for it would find the file.
+    _fake_wheel(tmp_path, "cublas", "lib", ("libcublasLt.so.12", "libcublas.so.12"))
+    _fake_wheel(tmp_path, "cudnn", "lib", ("libcudnn.so.9",))
+    _fake_wheel(tmp_path, "cublas", "bin", ("cublasLt64_12.dll", "cublas64_12.dll"))
+    _fake_wheel(tmp_path, "cudnn", "bin", ("cudnn64_9.dll",))
+    calls = _record_loads(monkeypatch, tmp_path)
+    monkeypatch.setattr(os, "add_dll_directory", lambda _path: None, raising=False)
+
+    for platform in ("linux", "win32"):
+        monkeypatch.setattr(sys, "platform", platform)
+        cuda_libs.register.cache_clear()
+        cuda_libs.register()
+
+    # Only cuBLASLt and cuBLAS, on each platform: the cuDNN files were there and were left alone.
+    assert [Path(path).name for path, _ in calls] == [
+        "libcublasLt.so.12",
+        "libcublas.so.12",
+        "cublasLt64_12.dll",
+        "cublas64_12.dll",
+    ]
 
 
 # Importing either of these is importing ctranslate2: faster_whisper does it at its
@@ -125,14 +151,13 @@ def test_cudnn_is_not_preloaded_on_any_platform_because_ctranslate2_stopped_need
 _LOADS_CTRANSLATE2 = frozenset({"ctranslate2", "faster_whisper"})
 
 
-def test_no_module_in_src_imports_ctranslate2_at_module_level_directly_or_through_faster_whisper():
-    """The invariant the whole module is built around, finally pinned down.
-
-    `register()` has to run before ctranslate2 is imported, and a module-level import
-    anywhere in the package would run at package import time — too early, whatever the
-    caller does. Deferred imports inside functions are the supported way, so only the
-    top level of each file is checked.
-    """
+# The invariant the whole module is built around, finally pinned down.
+#
+# `register()` has to run before ctranslate2 is imported, and a module-level import
+# anywhere in the package would run at package import time — too early, whatever the
+# caller does. Deferred imports inside functions are the supported way, so only the
+# top level of each file is checked.
+def test_no_module_in_src_imports_ctranslate2_at_module_level_directly_or_through_faster_whisper() -> None:
     package = Path(cuda_libs.__file__).parent
     offenders = []
     for source in sorted(package.glob("*.py")):

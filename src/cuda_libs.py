@@ -1,61 +1,60 @@
-"""Makes the CUDA libraries installed as Python wheels visible to CTranslate2.
-
-This module exists for one reason: the promise that `uv sync` is enough, Windows
-included. CTranslate2 with the CUDA backend needs cuBLAS as a shared library, and
-the standard way to get it is installing the CUDA Toolkit and fixing the PATH by
-hand. We cannot ask colleagues to do that: it is the step every faster-whisper
-guide strands people on.
-
-cuDNN used to be on that list. Up to CT2 4.6.2 the CUDA backend needed it, so the
-venv carried `nvidia-cudnn-cu12` and this module preloaded `libcudnn.so.9`. CT2
-4.6.3 (#1949) reimplemented Conv1d in pure CUDA and made cuDNN optional; the
-4.8.2 binaries we lock mention it nowhere, on either platform, which is why
-neither the wheel nor the preload entry is here any more. Going back below CT2
-4.6.3 brings both back together — see the nvidia-cublas-cu12 dependency in pyproject.toml.
-
-The `nvidia-cublas-cu12` wheel contains exactly those libraries, and uv installs
-them inside the project venv. The problem is that nobody looks for them there:
-they land in `site-packages/nvidia/<package>/lib` (or `/bin` on Windows), which
-is not a search directory for the dynamic linker. Both platforms end up needing
-the same remedy — load the libraries ourselves, by absolute path, before
-CTranslate2 ever asks for them — but they get there by different roads:
-
-- **Linux**: setting LD_LIBRARY_PATH from Python achieves nothing, because the
-  loader reads that variable when the process starts and never reads it again.
-  What does work is preloading the .so files by absolute path with RTLD_GLOBAL:
-  they stay registered under their SONAME, so when ctranslate2's module asks for
-  `libcublas.so.12` the loader finds it already in memory. It is the same trick
-  PyTorch uses.
-- **Windows**: `os.add_dll_directory()` looks like the whole answer and is not.
-  CTranslate2 does not import cuBLAS statically — it resolves it at runtime with
-  a bare `LoadLibraryA("cublas64_12.dll")` (its `src/cuda/cublas_stub.cc`), and a
-  flagless LoadLibraryA uses the standard search order. The directories added by
-  `add_dll_directory` only reach loads that pass LOAD_LIBRARY_SEARCH_USER_DIRS,
-  and CPython never turns that on process-wide: it sets the search flags per
-  call, on its own loads only (`Python/dynload_win.c`). So on a machine without
-  the CUDA Toolkit the DLL is simply not found — and the failure is not the
-  quiet one either, because the device count comes from the driver and still
-  answers 1: `--check` prints a perfect GPU line, the model downloads, and the
-  first GEMM dies with "Library cublas64_12.dll is not found or cannot be
-  loaded". Preloading by absolute path fixes it for the same reason it works on
-  Linux: LoadLibraryA matches an already-loaded module by base name before it
-  searches any directory. `add_dll_directory` is still called, because it does
-  cover the static import chain of the compiled extension, but it is not the
-  part that makes the GPU work.
-- **macOS**: neither of the two, because CUDA on Mac does not exist. The NVIDIA
-  wheels are not even installed (marker in pyproject) and this function finds
-  nothing to register: it returns quietly and we run on CPU.
-
-Hence the rule that holds across the project: **no module-level
-`import ctranslate2`, and no module-level `import faster_whisper` either**, which
-imports it on our behalf. Everything goes through `backend.ensure_available()`,
-which calls `register()` first. An import at the top of a file would run at
-package import time, that is, before the preload, and what follows is a bad
-error in both directions: on Linux CTranslate2 reports zero CUDA devices, which
-reads as "I have no GPU" instead of "I could not find cuBLAS"; on Windows it
-reports the GPU it can see through the driver and then fails much later, after
-the model download, on the first matrix multiplication.
-"""
+# Makes the CUDA libraries installed as Python wheels visible to CTranslate2.
+#
+# This module exists for one reason: the promise that `uv sync` is enough, Windows
+# included. CTranslate2 with the CUDA backend needs cuBLAS as a shared library, and
+# the standard way to get it is installing the CUDA Toolkit and fixing the PATH by
+# hand. We cannot ask users to do that: it is the step every faster-whisper
+# guide strands people on.
+#
+# cuDNN used to be on that list. Up to CT2 4.6.2 the CUDA backend needed it, so the
+# venv carried `nvidia-cudnn-cu12` and this module preloaded `libcudnn.so.9`. CT2
+# 4.6.3 (#1949) reimplemented Conv1d in pure CUDA and made cuDNN optional; the
+# 4.8.2 binaries we lock mention it nowhere, on either platform, which is why
+# neither the wheel nor the preload entry is here any more. Going back below CT2
+# 4.6.3 brings both back together — see the nvidia-cublas-cu12 dependency in pyproject.toml.
+#
+# The `nvidia-cublas-cu12` wheel contains exactly those libraries, and uv installs
+# them inside the project venv. The problem is that nobody looks for them there:
+# they land in `site-packages/nvidia/<package>/lib` (or `/bin` on Windows), which
+# is not a search directory for the dynamic linker. Both platforms end up needing
+# the same remedy — load the libraries ourselves, by absolute path, before
+# CTranslate2 ever asks for them — but they get there by different roads:
+#
+# - **Linux**: setting LD_LIBRARY_PATH from Python achieves nothing, because the
+#   loader reads that variable when the process starts and never reads it again.
+#   What does work is preloading the .so files by absolute path with RTLD_GLOBAL:
+#   they stay registered under their SONAME, so when ctranslate2's module asks for
+#   `libcublas.so.12` the loader finds it already in memory. It is the same trick
+#   PyTorch uses.
+# - **Windows**: `os.add_dll_directory()` looks like the whole answer and is not.
+#   CTranslate2 does not import cuBLAS statically — it resolves it at runtime with
+#   a bare `LoadLibraryA("cublas64_12.dll")` (its `src/cuda/cublas_stub.cc`), and a
+#   flagless LoadLibraryA uses the standard search order. The directories added by
+#   `add_dll_directory` only reach loads that pass LOAD_LIBRARY_SEARCH_USER_DIRS,
+#   and CPython never turns that on process-wide: it sets the search flags per
+#   call, on its own loads only (`Python/dynload_win.c`). So on a machine without
+#   the CUDA Toolkit the DLL is simply not found — and the failure is not the
+#   quiet one either, because the device count comes from the driver and still
+#   answers 1: `--check` prints a perfect GPU line, the model downloads, and the
+#   first GEMM dies with "Library cublas64_12.dll is not found or cannot be
+#   loaded". Preloading by absolute path fixes it for the same reason it works on
+#   Linux: LoadLibraryA matches an already-loaded module by base name before it
+#   searches any directory. `add_dll_directory` is still called, because it does
+#   cover the static import chain of the compiled extension, but it is not the
+#   part that makes the GPU work.
+# - **macOS**: neither of the two, because CUDA on Mac does not exist. The NVIDIA
+#   wheels are not even installed (marker in pyproject) and this function finds
+#   nothing to register: it returns quietly and we run on CPU.
+#
+# Hence the rule that holds across the project: **no module-level
+# `import ctranslate2`, and no module-level `import faster_whisper` either**, which
+# imports it on our behalf. Everything goes through `backend.ensure_available()`,
+# which calls `register()` first. An import at the top of a file would run at
+# package import time, that is, before the preload, and what follows is a bad
+# error in both directions: on Linux CTranslate2 reports zero CUDA devices, which
+# reads as "I have no GPU" instead of "I could not find cuBLAS"; on Windows it
+# reports the GPU it can see through the driver and then fails much later, after
+# the model download, on the first matrix multiplication.
 
 import ctypes
 import os
@@ -79,7 +78,6 @@ _LIB_SUBDIRS = ("lib", "bin")
 
 
 def nvidia_lib_dirs() -> list[Path]:
-    """The directories holding the shared libraries of this venv's nvidia-* wheels."""
     root = Path(sysconfig.get_paths()["purelib"]) / "nvidia"
     if not root.is_dir():
         return []
@@ -134,14 +132,13 @@ def _register_posix(dirs: list[Path]) -> None:
     _preload(_PRELOAD_POSIX, dirs)
 
 
+# Make the CUDA libraries loadable. Idempotent, must run before ctranslate2.
+#
+# The cache is not an optimisation: registering the same directories twice on
+# Windows is pointless, and preloading the same library twice is noise in the
+# log. Calling it is therefore always safe, from anywhere.
 @cache
 def register() -> None:
-    """Make the CUDA libraries loadable. Idempotent, must run before ctranslate2.
-
-    The cache is not an optimisation: registering the same directories twice on
-    Windows is pointless, and preloading the same library twice is noise in the
-    log. Calling it is therefore always safe, from anywhere.
-    """
     dirs = nvidia_lib_dirs()
     if not dirs:
         # The normal case on macOS, where the wheel does not exist.

@@ -1,10 +1,9 @@
-"""structlog, file only.
-
-No console handler: the user reads rich's output, and mixing log lines into it
-would make both unreadable. When a colleague says "it doesn't work", this file is
-what they get asked to attach — which is why device, compute type and GPU name
-end up in it, being the first thing to check on hardware we cannot inspect.
-"""
+# structlog, file only.
+#
+# No console handler: the user reads rich's output, and mixing log lines into it
+# would make both unreadable. When someone says "it doesn't work", this file is
+# what they get asked to attach — which is why device, compute type and GPU name
+# end up in it, being the first thing to check on hardware we cannot inspect.
 
 import logging
 import os

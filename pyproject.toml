@@ -41,6 +41,10 @@ dependencies = [
     # puts the CUDA major in the package name, so a cuBLAS 13 would be published as
     # `nvidia-cublas-cu13` and could never be resolved from here.
     "nvidia-cublas-cu12>=12.3; sys_platform != 'darwin'",
+    # NVML, the library the NVIDIA driver ships, through NVIDIA's own Python binding: the name of
+    # the GPU for the line sbobina prints (backend._gpu_name). No subprocess, no nvidia-smi on the
+    # PATH. Not installed on macOS, like the other NVIDIA wheels.
+    "nvidia-ml-py>=13.620; sys_platform != 'darwin'",
     "rich>=14.0",
     "rich-click>=1.9",
     "structlog>=25.5.0",

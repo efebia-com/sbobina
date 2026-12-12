@@ -1,27 +1,26 @@
-"""The engine: an audio or video file in, transcription events out.
-
-It prints nothing, and it is a generator rather than a function that returns at
-the end. Whisper decodes one segment at a time and on a long recording minutes
-pass before the last one: returning only the final result would leave the CLI
-with nothing to show for all that time. This way the CLI receives every segment
-as soon as it exists and can draw a real progress bar, anchored to the audio
-duration.
-
-Loading the model and transcribing with it are two steps, because they cost
-different amounts and some callers want the second without the first. `load()`
-returns an Engine holding the model, and the engine transcribes as many files as
-it is handed. The one-shot command loads, transcribes one file and exits;
-`--serve` loads once and then transcribes a phone call window after window, where
-paying the load again for every few seconds of audio would leave the text half a
-minute behind the voice.
-"""
+# The engine: an audio or video file in, transcription events out.
+#
+# It prints nothing, and it is a generator rather than a function that returns at
+# the end. Whisper decodes one segment at a time and on a long recording minutes
+# pass before the last one: returning only the final result would leave the CLI
+# with nothing to show for all that time. This way the CLI receives every segment
+# as soon as it exists and can draw a real progress bar, anchored to the audio
+# duration.
+#
+# Loading the model and transcribing with it are two steps, because they cost
+# different amounts and some callers want the second without the first. `load()`
+# returns an Engine holding the model, and the engine transcribes as many files as
+# it is handed. The one-shot command loads, transcribes one file and exits;
+# `--serve` loads once and then transcribes live audio window after window, where
+# paying the load again for every few seconds of audio would leave the text half a
+# minute behind the voice.
 
 import os
 import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol, TypeAlias
+from typing import Protocol
 
 import backend as backend_module
 import mlx_engine
@@ -29,20 +28,18 @@ from config import CPU_BATCH_SIZE, DEFAULT_GPU_BATCH_SIZE, DEFAULT_MODEL, MLX_MO
 from log import log
 
 
+# A block of speech with its timings, in seconds from the start of the file.
 @dataclass(frozen=True)
 class Segment:
-    """A block of speech with its timings, in seconds from the start of the file."""
-
     index: int
     start: float
     end: float
     text: str
 
 
+# Emitted as soon as Whisper knows language and duration, before decoding.
 @dataclass(frozen=True)
 class Started:
-    """Emitted as soon as Whisper knows language and duration, before decoding."""
-
     language: str
     language_probability: float
     duration: float
@@ -50,32 +47,26 @@ class Started:
 
 @dataclass(frozen=True)
 class Decoded:
-    """A freshly decoded segment."""
-
     segment: Segment
 
 
 @dataclass(frozen=True)
 class Finished:
-    """End of the transcription, with every segment and the time it took."""
-
     segments: list[Segment]
     elapsed: float
 
 
-Event: TypeAlias = Started | Decoded | Finished
+type Event = Started | Decoded | Finished
 
 
+# Everything the user can change about *decoding*. One dataclass, not eight parameters.
+#
+# Device and compute type deliberately do not live here: they are resolved once
+# by `backend.resolve()` and travel as a `Backend`. Keeping a second copy in
+# Options would let a caller set `Options(device="cpu")` and be ignored without
+# a word, because the engine reads the Backend and nothing else.
 @dataclass(frozen=True)
 class Options:
-    """Everything the user can change about *decoding*. One dataclass, not eight parameters.
-
-    Device and compute type deliberately do not live here: they are resolved once
-    by `backend.resolve()` and travel as a `Backend`. Keeping a second copy in
-    Options would let a caller set `Options(device="cpu")` and be ignored without
-    a word, because the engine reads the Backend and nothing else.
-    """
-
     model: str = DEFAULT_MODEL
     language: str | None = None
     batch_size: int | None = None
@@ -84,32 +75,32 @@ class Options:
 
 
 class UnknownModelError(ValueError):
-    """Unrecognised model alias."""
+    pass
 
 
+# From alias ('turbo') to the Hugging Face repo of *device*'s format, letting explicit repos
+# through.
+#
+# Anyone wanting their own checkpoint passes it as 'user/repo': the slash is the
+# criterion, because none of the aliases contains one. It has to be in the
+# format of the device: CTranslate2's, or MLX's on an Apple Silicon GPU.
 def resolve_model(name: str, device: str) -> str:
-    """From alias ('turbo') to the Hugging Face repo of *device*'s format, letting explicit repos through.
-
-    Anyone wanting their own checkpoint passes it as 'user/repo': the slash is the
-    criterion, because none of the aliases contains one. It has to be in the
-    format of the device: CTranslate2's, or MLX's on an Apple Silicon GPU.
-    """
     if "/" in name:
         return name
     models = MLX_MODELS if device == backend_module.DEVICE_MLX else MODELS
     if name not in models:
         known = ", ".join(models)
-        raise UnknownModelError(f"unknown model '{name}'; available: {known}")
+        message = f"unknown model '{name}'; available: {known}"
+        raise UnknownModelError(message)
     return models[name]
 
 
+# How many windows to decode together.
+#
+# `vad` is keyword-only and has no default deliberately: a default is what lets
+# a new caller forget the constraint below and bring the crash back, and a
+# positional boolean would trip FBT001 under `select = ["ALL"]` anyway.
 def resolve_batch_size(requested: int | None, device: str, *, vad: bool) -> int:
-    """How many windows to decode together.
-
-    `vad` is keyword-only and has no default deliberately: a default is what lets
-    a new caller forget the constraint below and bring the crash back, and a
-    positional boolean would trip FBT001 under `select = ["ALL"]` anyway.
-    """
     # Any batch above 1 sends transcribe() down the BatchedInferencePipeline path,
     # and that pipeline cuts its windows out of the clip_timestamps the VAD
     # produces. With the VAD off there is no other source for them: faster-whisper
@@ -128,15 +119,13 @@ def resolve_batch_size(requested: int | None, device: str, *, vad: bool) -> int:
     return DEFAULT_GPU_BATCH_SIZE if device == backend_module.DEVICE_CUDA else CPU_BATCH_SIZE
 
 
+# The three fields of a faster-whisper Segment the engine reads.
+#
+# Named structurally because faster-whisper cannot be imported at module level
+# (cuda_libs says why), so its own Segment and TranscriptionInfo cannot be named
+# here. Properties rather than plain attributes so that a read-only implementation,
+# a NamedTuple say, would satisfy them too.
 class _Spoken(Protocol):
-    """The three fields of a faster-whisper Segment the engine reads.
-
-    Named structurally because faster-whisper cannot be imported at module level
-    (cuda_libs says why), so its own Segment and TranscriptionInfo cannot be named
-    here. Properties rather than plain attributes so that a read-only implementation,
-    a NamedTuple say, would satisfy them too.
-    """
-
     @property
     def start(self) -> float: ...
     @property
@@ -145,9 +134,8 @@ class _Spoken(Protocol):
     def text(self) -> str: ...
 
 
+# The three fields of faster-whisper's TranscriptionInfo the engine reads.
 class _Heard(Protocol):
-    """The three fields of faster-whisper's TranscriptionInfo the engine reads."""
-
     @property
     def language(self) -> str: ...
     @property
@@ -159,26 +147,23 @@ class _Heard(Protocol):
 # One file through a loaded model: faster-whisper's own `transcribe`, with every
 # option that stays the same from file to file already bound. Path and language are
 # all that is left, because they are all that a file changes.
-Decode: TypeAlias = Callable[[str, str | None], tuple[Iterable[_Spoken], _Heard]]
+type Decode = Callable[[str, str | None], tuple[Iterable[_Spoken], _Heard]]
 
 
+# A model already loaded, transcribing as many files as it is handed.
+#
+# `repo` is what was loaded, for whoever has to say so: --serve puts it in the line
+# that announces it is ready.
 @dataclass(frozen=True)
 class Engine:
-    """A model already loaded, transcribing as many files as it is handed.
-
-    `repo` is what was loaded, for whoever has to say so: --serve puts it in the line
-    that announces it is ready.
-    """
-
     repo: str
     decode: Decode
 
+    # Transcribe *audio*, emitting one event per decoded segment.
+    #
+    # `language` is per file rather than fixed at load: a server transcribing
+    # several calls in a row cannot assume they are all in one language.
     def transcribe(self, audio: Path, language: str | None) -> Iterator[Event]:
-        """Transcribe *audio*, emitting one event per decoded segment.
-
-        `language` is per file rather than fixed at load: a server transcribing
-        several calls in a row cannot assume they are all in one language.
-        """
         started_at = time.monotonic()
         segments_iter, info = self.decode(str(audio), language)
 
@@ -198,13 +183,12 @@ class Engine:
         yield Finished(segments=collected, elapsed=elapsed)
 
 
+# Load the model *options* names onto the device *resolved* chose.
+#
+# The backend arrives already resolved instead of being computed here: the CLI
+# shows it to the user before the model download starts, which on a first run is
+# the longest wait of all.
 def load(options: Options, resolved: backend_module.Backend) -> Engine:
-    """Load the model *options* names onto the device *resolved* chose.
-
-    The backend arrives already resolved instead of being computed here: the CLI
-    shows it to the user before the model download starts, which on a first run is
-    the longest wait of all.
-    """
     repo = resolve_model(options.model, resolved.device)
     log.info("loading model", repo=repo, device=resolved.device, compute_type=resolved.compute_type)
 
@@ -219,7 +203,6 @@ def load(options: Options, resolved: backend_module.Backend) -> Engine:
 
 
 def _load_ctranslate2(repo: str, options: Options, resolved: backend_module.Backend) -> Decode:
-    """faster-whisper on CTranslate2: an NVIDIA GPU, or the CPU."""
     # Deferred import: WhisperModel pulls in ctranslate2, which must only be
     # loaded after cuda_libs.register() (see backend.ensure_available).
     backend_module.ensure_available()
@@ -264,11 +247,10 @@ def _load_ctranslate2(repo: str, options: Options, resolved: backend_module.Back
     return decode
 
 
+# Load the model and transcribe *audio* with it: the one-shot command, whole.
+#
+# A generator like the engine's, so that the load itself happens on the first
+# `next()` — inside the CLI's progress bar, which says "loading model" for
+# exactly that wait.
 def transcribe(audio: Path, options: Options, resolved: backend_module.Backend) -> Iterator[Event]:
-    """Load the model and transcribe *audio* with it: the one-shot command, whole.
-
-    A generator like the engine's, so that the load itself happens on the first
-    `next()` — inside the CLI's progress bar, which says "loading model" for
-    exactly that wait.
-    """
     yield from load(options, resolved).transcribe(audio, options.language)
