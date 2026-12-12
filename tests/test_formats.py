@@ -3,7 +3,7 @@ import json
 import pytest
 
 from formats import JSON, SRT, TXT, VTT, UnknownFormatError, render
-from transcribe import Segment
+from segments import Segment
 
 
 SECOND_START = 2.5

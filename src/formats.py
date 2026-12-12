@@ -1,7 +1,7 @@
 import json
 from collections.abc import Callable
 
-from transcribe import Segment
+from segments import Segment
 
 
 TXT = "txt"

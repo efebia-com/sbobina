@@ -12,12 +12,13 @@ from dataclasses import dataclass
 from types import ModuleType
 
 import cuda_libs
+from errors import DeviceUnavailableError, UnsupportedComputeTypeError
 from log import log
 
 
 DEVICE_AUTO = "auto"
 DEVICE_CUDA = "cuda"
-# An Apple Silicon GPU, through mlx-whisper (mlx_engine.py): CTranslate2 has no Metal
+# An Apple Silicon GPU, through mlx-whisper (engine_mlx.py): CTranslate2 has no Metal
 # backend, so on a Mac faster-whisper only ever had the CPU.
 DEVICE_MLX = "mlx"
 DEVICE_CPU = "cpu"
@@ -55,11 +56,6 @@ class Backend:
     device: str
     compute_type: str
     gpu_name: str | None
-    note: str | None
-
-
-class UnsupportedComputeTypeError(ValueError):
-    pass
 
 
 # CTranslate2, imported only after the CUDA libraries have been registered.
@@ -78,7 +74,7 @@ def _ctranslate2() -> ModuleType:
 # Guarantee that importing ctranslate2 downstream will find its CUDA libraries.
 #
 # Separate from `_ctranslate2()` because the callers want different things.
-# transcribe.py needs the *ordering guarantee* before it imports faster-whisper,
+# The engines need the *ordering guarantee* before they import faster-whisper,
 # not the module itself: handing it a `ModuleType` would be handing it a value
 # with no type information, to be discarded on the next line.
 def ensure_available() -> None:
@@ -134,8 +130,7 @@ def _gpu_name() -> str | None:
     except pynvml.NVMLError:
         return None
     try:
-        # NVML hands the name back as bytes.
-        return pynvml.nvmlDeviceGetName(pynvml.nvmlDeviceGetHandleByIndex(0)).decode()
+        return pynvml.nvmlDeviceGetName(pynvml.nvmlDeviceGetHandleByIndex(0))
     except pynvml.NVMLError:
         return None
     finally:
@@ -172,33 +167,31 @@ def _apple_chip() -> str | None:
     return result.stdout.strip() or None
 
 
+# A device asked for by name and not there is an error: going on with another one would
+# let a transcription ten times slower pass for a normal one.
 def resolve(device: str = DEVICE_AUTO, compute_type: str = COMPUTE_AUTO) -> Backend:
-    note = None
     if device in (DEVICE_AUTO, DEVICE_MLX) and _apple_gpu():
         resolved_device = DEVICE_MLX
         supported = set(MLX_PREFERENCE)
         gpu_name = _apple_chip()
+    elif device == DEVICE_MLX:
+        message = "no Apple Silicon GPU for MLX here (--device mlx)"
+        raise DeviceUnavailableError(message)
     else:
         ctranslate2 = _ctranslate2()
         resolved_device = device
-        if device == DEVICE_AUTO:
-            resolved_device = DEVICE_CUDA if _cuda_device_count(ctranslate2) > 0 else DEVICE_CPU
-        elif device == DEVICE_CUDA and _cuda_device_count(ctranslate2) == 0:
-            # Someone who typed --device cuda expects the GPU. Falling back silently
-            # would let them read a ten-times-slower transcription as if it were
-            # normal, so the fallback happens but gets said out loud.
-            resolved_device = DEVICE_CPU
-            note = "no CUDA GPU detected, running on CPU"
-        elif device == DEVICE_MLX:
-            # The same reasoning as for --device cuda.
-            resolved_device = DEVICE_CPU
-            note = "no Apple Silicon GPU for MLX, running on CPU"
+        if device != DEVICE_CPU:
+            found = _cuda_device_count(ctranslate2) > 0
+            if device == DEVICE_CUDA and not found:
+                message = "no CUDA GPU detected (--device cuda)"
+                raise DeviceUnavailableError(message)
+            resolved_device = DEVICE_CUDA if found else DEVICE_CPU
         supported = set(ctranslate2.get_supported_compute_types(resolved_device))
         gpu_name = _gpu_name() if resolved_device == DEVICE_CUDA else None
 
     resolved_compute = choose_compute_type(resolved_device, compute_type, supported)
 
-    backend = Backend(device=resolved_device, compute_type=resolved_compute, gpu_name=gpu_name, note=note)
+    backend = Backend(device=resolved_device, compute_type=resolved_compute, gpu_name=gpu_name)
     log.info(
         "backend resolved",
         device=backend.device,

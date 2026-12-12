@@ -1,17 +1,10 @@
-import sys
-from types import SimpleNamespace
+import ctypes
 
 import pytest
 
-import backend
-from backend import (
-    DEVICE_CPU,
-    DEVICE_CUDA,
-    DEVICE_MLX,
-    MLX_PREFERENCE,
-    UnsupportedComputeTypeError,
-    choose_compute_type,
-)
+import machine
+from errors import DeviceUnavailableError, UnsupportedComputeTypeError
+from machine import DEVICE_CPU, DEVICE_CUDA, DEVICE_MLX, MLX_PREFERENCE, choose_compute_type
 
 
 TURING = {"float32", "float16", "int8", "int8_float16", "int8_float32"}
@@ -83,68 +76,61 @@ class _FakePascalCtranslate2:
 
 
 def test_auto_picks_the_apple_gpu_when_there_is_one(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(backend, "_apple_gpu", lambda: True)
-    monkeypatch.setattr(backend, "_apple_chip", lambda: "Apple M4 Pro")
-    resolved = backend.resolve()
-    assert (resolved.device, resolved.compute_type, resolved.gpu_name, resolved.note) == (
-        DEVICE_MLX,
-        "float16",
-        "Apple M4 Pro",
-        None,
-    )
+    monkeypatch.setattr(machine, "_apple_gpu", lambda: True)
+    monkeypatch.setattr(machine, "_apple_chip", lambda: "Apple M4 Pro")
+    resolved = machine.resolve()
+    assert (resolved.device, resolved.compute_type, resolved.gpu_name) == (DEVICE_MLX, "float16", "Apple M4 Pro")
 
 
-def test_asking_for_mlx_without_an_apple_gpu_runs_on_cpu_and_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(backend, "_apple_gpu", lambda: False)
-    monkeypatch.setattr(backend, "_ctranslate2", lambda: _FakeCTranslate2)
-    resolved = backend.resolve(DEVICE_MLX)
-    assert (resolved.device, resolved.compute_type) == (DEVICE_CPU, "int8")
-    assert resolved.note is not None
-    assert "MLX" in resolved.note
+# A device asked for by name is used or the run stops: a transcription ten times slower must
+# not pass for a normal one.
+@pytest.mark.parametrize("device", [DEVICE_MLX, DEVICE_CUDA])
+def test_a_device_asked_for_by_name_and_not_there_is_an_error(monkeypatch: pytest.MonkeyPatch, device: str) -> None:
+    monkeypatch.setattr(machine, "_apple_gpu", lambda: False)
+    monkeypatch.setattr(machine, "_ctranslate2", lambda: _FakeCTranslate2)
+    with pytest.raises(DeviceUnavailableError, match=f"--device {device}"):
+        machine.resolve(device)
 
 
 def test_without_an_apple_gpu_auto_is_what_it_always_was(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(backend, "_apple_gpu", lambda: False)
-    monkeypatch.setattr(backend, "_ctranslate2", lambda: _FakeCTranslate2)
-    resolved = backend.resolve()
-    assert (resolved.device, resolved.compute_type, resolved.note) == (DEVICE_CPU, "int8", None)
+    monkeypatch.setattr(machine, "_apple_gpu", lambda: False)
+    monkeypatch.setattr(machine, "_ctranslate2", lambda: _FakeCTranslate2)
+    resolved = machine.resolve()
+    assert (resolved.device, resolved.compute_type) == (DEVICE_CPU, "int8")
 
 
-# NVML as NVIDIA's Python binding exposes it: the name comes back as bytes, and a machine whose
-# driver library cannot be loaded raises NVMLError from the first call.
+# NVIDIA's own binding, with only the driver's library under it made up: what the binding hands
+# back (text, not the bytes of the C call) is then its own doing and not the test's guess. A
+# machine whose driver library cannot be loaded raises from the first call.
 def _fake_nvml(monkeypatch: pytest.MonkeyPatch, *, loads: bool) -> list[str]:
+    pynvml = pytest.importorskip("pynvml")
     calls: list[str] = []
-
-    # Named as in the binding.
-    class NVMLError(Exception):
-        pass
 
     def init() -> None:
         if not loads:
-            message = "Shared Library Not Found"
-            raise NVMLError(message)
+            raise pynvml.NVMLError(pynvml.NVML_ERROR_LIBRARY_NOT_FOUND)
         calls.append("init")
 
-    def shutdown() -> None:
-        calls.append("shutdown")
+    def get_handle(_index: object, _device: object) -> int:
+        return 0
 
-    nvml = SimpleNamespace(
-        NVMLError=NVMLError,
-        nvmlInit=init,
-        nvmlShutdown=shutdown,
-        nvmlDeviceGetHandleByIndex=lambda index: index,
-        nvmlDeviceGetName=lambda _handle: b"NVIDIA GeForce GTX 1050 Ti",
-    )
-    monkeypatch.setitem(sys.modules, "pynvml", nvml)
+    def get_name(_handle: object, buffer: ctypes.Array[ctypes.c_char], _length: object) -> int:
+        buffer.value = b"NVIDIA GeForce GTX 1050 Ti"
+        return 0
+
+    functions = {"nvmlDeviceGetHandleByIndex_v2": get_handle, "nvmlDeviceGetName": get_name}
+    monkeypatch.setattr(pynvml, "nvmlInit", init)
+    monkeypatch.setattr(pynvml, "nvmlShutdown", lambda: calls.append("shutdown"))
+    monkeypatch.setattr(pynvml, "_nvmlGetFunctionPointer", functions.__getitem__)
     return calls
 
 
 def test_the_gpu_is_named_by_nvml_as_text_and_the_library_is_shut_down_again(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _fake_nvml(monkeypatch, loads=True)
-    monkeypatch.setattr(backend, "_apple_gpu", lambda: False)
-    monkeypatch.setattr(backend, "_ctranslate2", lambda: _FakePascalCtranslate2)
+    monkeypatch.setattr(machine, "_apple_gpu", lambda: False)
+    monkeypatch.setattr(machine, "_ctranslate2", lambda: _FakePascalCtranslate2)
 
-    resolved = backend.resolve(DEVICE_CUDA)
+    resolved = machine.resolve(DEVICE_CUDA)
 
     assert (resolved.device, resolved.compute_type, resolved.gpu_name) == (
         DEVICE_CUDA,
@@ -156,10 +142,10 @@ def test_the_gpu_is_named_by_nvml_as_text_and_the_library_is_shut_down_again(mon
 
 def test_a_gpu_whose_nvml_will_not_load_still_runs_and_is_just_not_named(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _fake_nvml(monkeypatch, loads=False)
-    monkeypatch.setattr(backend, "_apple_gpu", lambda: False)
-    monkeypatch.setattr(backend, "_ctranslate2", lambda: _FakePascalCtranslate2)
+    monkeypatch.setattr(machine, "_apple_gpu", lambda: False)
+    monkeypatch.setattr(machine, "_ctranslate2", lambda: _FakePascalCtranslate2)
 
-    resolved = backend.resolve(DEVICE_CUDA)
+    resolved = machine.resolve(DEVICE_CUDA)
 
     assert (resolved.device, resolved.gpu_name) == (DEVICE_CUDA, None)
     assert calls == []

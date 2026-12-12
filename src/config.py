@@ -1,9 +1,10 @@
 import os
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
-# Where sbobina keeps logs and models, following each OS convention.
+# Where sbobina keeps its logs, following each OS convention.
 #
 # A tool that only ever runs on Linux can hardcode ~/.config. Not here: on
 # Windows ~/.config is a directory that means nothing to anyone (and that no
@@ -21,8 +22,26 @@ def _state_dir() -> Path:
     return Path.home() / ".config" / "sbobina"
 
 
-STATE_DIR = _state_dir()
-LOG_DIR = STATE_DIR / "logs"
+def _log_dir() -> Path:
+    return _state_dir() / "logs"
+
+
+# The defaults of a run. A command-line option wins over the value here.
+@dataclass(frozen=True)
+class Settings:
+    log_dir: Path = field(default_factory=_log_dir)
+    model: str = "turbo"
+    vad: bool = True
+    # CTranslate2 only: mlx-whisper has no beam search, so on MLX the beam is 1.
+    beam_size: int = 5
+    # faster-whisper decodes several windows in parallel and on a mid-range GPU that
+    # is worth a 3-4x speedup; past 16 the gain flattens out and VRAM starts to
+    # matter for real, so 8 is the point where a 3060 is as comfortable as a 4090.
+    gpu_batch_size: int = 8
+    # On CPU batching does not pay off: there is no massive parallelism to saturate,
+    # and the extra copies cost more than they save.
+    cpu_batch_size: int = 1
+
 
 # Checkpoints already converted to the CTranslate2 format. OpenAI's official
 # builds cannot be fed to faster-whisper without conversion, so the aliases point
@@ -49,7 +68,6 @@ MODELS = {
     "large": "Systran/faster-whisper-large-v3",
     "large-v3": "Systran/faster-whisper-large-v3",
 }
-DEFAULT_MODEL = "turbo"
 
 # The same aliases on an Apple Silicon GPU, where mlx-whisper reads OpenAI's
 # checkpoints as mlx-community converted them. Every alias above has its twin here,
@@ -64,13 +82,3 @@ MLX_MODELS = {
     "large": "mlx-community/whisper-large-v3-mlx",
     "large-v3": "mlx-community/whisper-large-v3-mlx",
 }
-
-# Default batch size on GPU. faster-whisper decodes several windows in parallel
-# and on a mid-range GPU that is worth a 3-4x speedup; past 16 the gain flattens
-# out and VRAM starts to matter for real, so 8 is the point where a 3060 is as
-# comfortable as a 4090.
-DEFAULT_GPU_BATCH_SIZE = 8
-
-# On CPU batching does not pay off: there is no massive parallelism to saturate,
-# and the extra copies cost more than they save.
-CPU_BATCH_SIZE = 1

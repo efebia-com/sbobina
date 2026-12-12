@@ -11,11 +11,25 @@ license = "MIT"
 license-files = ["LICENSE"]
 # Python 3.15 is the latest stable version and does not resolve yet: onnxruntime, a hard
 # dependency of faster-whisper (its VAD), publishes no cp315 wheels. 3.14 is the next one
-# down. Checked on 11/12/2026: its newest release has wheels up to cp314.
-requires-python = ">=3.14"
+# down. Checked on 12/12/2026: its newest release has wheels up to cp314.
+# The upper bound is what makes `uv tool install` work on a machine with no 3.14: without it,
+# uv fetches the newest Python, 3.15, and then finds no onnxruntime for it.
+requires-python = ">=3.14,<3.15"
 dependencies = [
     "faster-whisper>=1.2.1",
-    # The Apple Silicon GPU (mlx_engine.py), which CTranslate2 cannot use.
+    # faster-whisper accepts any CTranslate2 from 4.0, and what the comment on cuBLAS below says
+    # about cuDNN holds from 4.6.3 only. `uv tool install` does not read the lock, so the floor
+    # has to be here.
+    "ctranslate2>=4.6.3",
+    # Decoding the audio (audio.py). From 19, metadata that is not UTF-8 is read as it is; before,
+    # opening such a file failed unless told to ignore it, with a parameter 19 no longer takes.
+    # faster-whisper 1.2.1 still passes it in its own decode_audio, which sbobina does not call.
+    "av>=19.1.0",
+    "numpy>=2.5.3",
+    # Model downloads.
+    "huggingface-hub>=1.30.0",
+    # The Apple Silicon GPU (engine_mlx.py), which CTranslate2 cannot use.
+    "mlx>=0.32.5; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "mlx-whisper>=0.4.3; sys_platform == 'darwin' and platform_machine == 'arm64'",
     # The CUDA libraries as a Python wheel, not as a CUDA Toolkit to install by hand: it is
     # what makes `uv tool install` and `uv sync` enough on an NVIDIA machine, Windows
@@ -42,7 +56,7 @@ dependencies = [
     # `nvidia-cublas-cu13` and could never be resolved from here.
     "nvidia-cublas-cu12>=12.3; sys_platform != 'darwin'",
     # NVML, the library the NVIDIA driver ships, through NVIDIA's own Python binding: the name of
-    # the GPU for the line sbobina prints (backend._gpu_name). No subprocess, no nvidia-smi on the
+    # the GPU for the line sbobina prints (machine._gpu_name). No subprocess, no nvidia-smi on the
     # PATH. Not installed on macOS, like the other NVIDIA wheels.
     "nvidia-ml-py>=13.620; sys_platform != 'darwin'",
     "rich>=14.0",

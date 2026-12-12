@@ -29,6 +29,8 @@ strict = false
 
 [lint.isort]
 lines-after-imports = 2
+# Agrees with format.skip-magic-trailing-comma; with the default, Ruff warns on every run.
+split-on-trailing-comma = false
 
 [lint.mccabe]
 max-complexity = 10
@@ -65,8 +67,7 @@ logger-objects = []
 # --- Project-specific file/path exceptions: add only with human approval. ---
 # Approved (11/12/2026), E1: CTranslate2 may only be imported after cuda_libs.register(), and MLX exists on
 # Apple Silicon only (the NVIDIA wheels, pynvml included, are absent there), so the modules that load them import
-# them inside functions. These are the three files that do it today; step 1c moves the entries to the files the
-# loaders end up in.
-"src/backend.py" = ["PLC0415"]
-"src/mlx_engine.py" = ["PLC0415"]
-"src/transcribe.py" = ["PLC0415"]
+# them inside functions.
+"src/engine_ctranslate2.py" = ["PLC0415"]
+"src/engine_mlx.py" = ["PLC0415"]
+"src/machine.py" = ["PLC0415"]
