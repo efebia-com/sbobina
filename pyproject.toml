@@ -82,6 +82,11 @@ only-include = ["src"]
 sources = ["src"]
 
 [dependency-groups]
+bench = [
+    "jiwer>=4.0.0",
+    "pyarrow>=26.0.1",
+    "whisper-normalizer>=1.0.1",
+]
 dev = [
     "pytest>=8.3",
 ]
