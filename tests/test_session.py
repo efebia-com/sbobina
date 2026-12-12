@@ -113,6 +113,26 @@ def test_the_times_of_a_later_stretch_count_from_the_first_sample() -> None:
     ]
 
 
+# Seen with mlx-whisper: the last segment of a recording ending seconds after the recording.
+def test_no_segment_ends_after_the_stretch_it_was_heard_in() -> None:
+    engine, _asked = _answering([([_Raw(1.0, 1000.0, "one")], "en"), ([_Raw(1.0, 1000.0, "two")], "en")])
+
+    events = _events(engine, tone(600))
+
+    first_stretch_s = next(event.done_s for event in events if isinstance(event, Advanced))
+    assert _said(events) == [Segment(1, 1.0, first_stretch_s, "one"), Segment(2, first_stretch_s + 1.0, 600.0, "two")]
+
+
+def test_a_segment_placed_wholly_after_the_audio_keeps_its_text() -> None:
+    engine, _asked = _answering([([_Raw(31.0, 33.0, "late"), _Raw(35.0, 34.0, "backwards")], "en")])
+
+    events = _events(engine, tone(3))
+
+    assert _said(events) == [Segment(1, 3.0, 3.0, "late")]
+    # What the engine said is judged as it said it, before any time is brought back.
+    assert [event.reason for event in events if isinstance(event, Discarded)] == ["end_before_start"]
+
+
 @pytest.mark.parametrize(("level", "peak"), [(True, 0.1), (False, 80 / 32768)])
 def test_the_model_hears_quiet_speech_amplified_unless_told_not_to(*, level: bool, peak: float) -> None:
     heard: list[float] = []

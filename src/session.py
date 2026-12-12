@@ -113,10 +113,11 @@ class _Transcript:
                     log.warning("transcript cut short", reason=raw.reason, at_s=round(at_s, 3))
                     yield CutShort(raw.reason, at_s)
                 else:
-                    yield from self._segment(raw, heard, chunk.start_s)
+                    yield from self._segment(raw, heard, chunk)
         yield Advanced(chunk.start_s + chunk.seconds)
 
-    def _segment(self, raw: Spoken, heard: Heard, offset_s: float) -> Iterator[Event]:
+    def _segment(self, raw: Spoken, heard: Heard, chunk: Chunk) -> Iterator[Event]:
+        offset_s = chunk.start_s
         if isinstance(raw.text, str) and not raw.text.strip():
             return
         why = fault(raw.start, raw.end, raw.text, offset_s)
@@ -132,7 +133,10 @@ class _Transcript:
             self.language, self.probability = heard.language, None if probability is None else float(probability)
             yield Language(self.language, self.probability, detected=True)
         self.segments += 1
-        start, end = offset_s + float(raw.start), offset_s + float(raw.end)
+        # A model pads what it hears out to its window and can time a word in the padding. No
+        # segment ends after the stretch it was heard in, and one placed wholly after it is
+        # brought back to its end, so that its text stays.
+        start, end = (offset_s + min(float(time_s), chunk.seconds) for time_s in (raw.start, raw.end))
         yield Decoded(Segment(index=self.segments, start=start, end=end, text=raw.text.strip()))
 
 
