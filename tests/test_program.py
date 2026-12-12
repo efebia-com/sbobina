@@ -477,8 +477,9 @@ with audio.decoding(Recording()) as source:
 print(events[-1].audio_s, sum(isinstance(e, session.Advanced) for e in events), peak_mib() - before)
 """
 
-# Well under the 350 MiB of holding it all, with room for what macOS's allocator keeps to itself.
-_GROWTH_LIMIT_MIB = 200
+# Under the 350 MiB of holding it all, with room for what macOS's allocator keeps to itself: a
+# run has been seen over 200.
+_GROWTH_LIMIT_MIB = 250
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="getrusage")

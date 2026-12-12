@@ -25,6 +25,8 @@ _WINDOW_S = 1.5
 _FRAME_S = 0.02
 # Half of the ramp from one gain to another.
 _RAMP_S = 0.2
+# Samples amplified at a time.
+_BLOCK = 10 * RATE
 
 
 # `reduce` over each frame and the `reach` frames on either side of it.
@@ -43,5 +45,11 @@ def raise_quiet(samples: np.ndarray) -> np.ndarray:
     reach = round(_RAMP_S / _FRAME_S)
     gain = _around(_around(gain, reach, np.min), reach, np.mean)
     centres = np.arange(peaks.size) * frame + frame / 2
-    raised = samples * np.interp(np.arange(samples.size), centres, gain)
-    return np.clip(raised, -1.0, 1.0).astype(np.float32)
+    # A block at a time: the gain of every sample of a stretch at once, in double precision,
+    # took several times the memory of the stretch.
+    raised = np.empty_like(samples)
+    for start in range(0, samples.size, _BLOCK):
+        block = samples[start : start + _BLOCK]
+        gains = np.interp(np.arange(start, start + block.size), centres, gain)
+        raised[start : start + block.size] = np.clip(block * gains, -1.0, 1.0)
+    return raised
