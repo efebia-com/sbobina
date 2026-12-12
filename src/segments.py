@@ -35,17 +35,27 @@ class Spoken(Protocol):
     def text(self) -> str: ...
 
 
-# The two fields of faster-whisper's TranscriptionInfo the rest reads.
+# The two fields of faster-whisper's TranscriptionInfo the rest reads. A model that detects a
+# language without saying how sure it is has no probability.
 class Heard(Protocol):
     @property
     def language(self) -> str: ...
     @property
-    def language_probability(self) -> float: ...
+    def language_probability(self) -> float | None: ...
+
+
+# A place where an engine's model stopped before the end of the speech it was given, so that
+# some of it is missing from the transcript, and why.
+@dataclass(frozen=True)
+class CutShort:
+    reason: str
+    # From the start of the audio the engine was handed.
+    at_s: float
 
 
 # One stretch of audio (16 kHz mono float32) and its language, None to detect it,
 # through a loaded model.
-type Decode = Callable[[np.ndarray, str | None], tuple[Iterable[Spoken], Heard]]
+type Decode = Callable[[np.ndarray, str | None], tuple[Iterable[Spoken | CutShort], Heard]]
 
 
 # Why a segment cannot be part of a transcript, or None when it can. `offset_s` is where the

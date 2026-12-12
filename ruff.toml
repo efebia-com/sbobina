@@ -70,4 +70,5 @@ logger-objects = []
 # them inside functions.
 "src/engine_ctranslate2.py" = ["PLC0415"]
 "src/engine_mlx.py" = ["PLC0415"]
+"src/engine_qwen.py" = ["PLC0415"]
 "src/machine.py" = ["PLC0415"]

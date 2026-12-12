@@ -19,6 +19,7 @@
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 import numpy as np
 from huggingface_hub import snapshot_download
@@ -42,6 +43,23 @@ class _Info:
     language_probability: float
 
 
+# How the times in the speech alone are put back on the audio it was taken from: the two
+# methods of faster-whisper's SpeechTimestampsMap the engines call.
+class Timeline(Protocol):
+    def get_chunk_index(self, time: float) -> int: ...
+    def get_original_time(self, time: float, chunk_index: int | None = None, *, is_end: bool = False) -> float: ...
+
+
+# What the Silero VAD hears as speech in `audio`, joined, and the way back to its times; None
+# when it hears none. After machine.ensure_available(), as everything from faster_whisper.
+def speech_only(audio: np.ndarray) -> tuple[np.ndarray, Timeline | None]:
+    from faster_whisper.vad import SpeechTimestampsMap, VadOptions, collect_chunks, get_speech_timestamps
+
+    chunks = get_speech_timestamps(audio, VadOptions())
+    speech = np.concatenate(collect_chunks(audio, chunks)[0])
+    return speech, SpeechTimestampsMap(chunks, RATE) if chunks else None
+
+
 # The local folder of the model in *repo*, downloaded if it is not there yet.
 def fetch(repo: str, model_dir: Path | None) -> str:
     return snapshot_download(repo, cache_dir=model_dir)
@@ -51,7 +69,6 @@ def load(path: str, *, compute_type: str, vad: bool) -> Decode:
     machine.ensure_available()
     import mlx.core as mx
     import mlx_whisper
-    from faster_whisper.vad import SpeechTimestampsMap, VadOptions, collect_chunks, get_speech_timestamps
     from mlx_whisper.audio import N_FRAMES, N_SAMPLES, log_mel_spectrogram, pad_or_trim
     from mlx_whisper.transcribe import ModelHolder
 
@@ -73,7 +90,7 @@ def load(path: str, *, compute_type: str, vad: bool) -> Decode:
         language = max(probabilities, key=probabilities.get)
         return language, float(probabilities[language])
 
-    def segments(speech: np.ndarray, language: str, timeline: SpeechTimestampsMap | None) -> Iterator[Spoken]:
+    def segments(speech: np.ndarray, language: str, timeline: Timeline | None) -> Iterator[Spoken]:
         # condition_on_previous_text=False for the reason engine_ctranslate2 gives.
         result = mlx_whisper.transcribe(
             speech, path_or_hf_repo=path, language=language, condition_on_previous_text=False, fp16=fp16, verbose=None
@@ -85,11 +102,7 @@ def load(path: str, *, compute_type: str, vad: bool) -> Decode:
             yield _Segment(start=start, end=end, text=raw["text"])
 
     def decode(audio: np.ndarray, language: str | None) -> tuple[Iterator[Spoken] | list[Spoken], Heard]:
-        speech, timeline = audio, None
-        if vad:
-            chunks = get_speech_timestamps(audio, VadOptions())
-            speech = np.concatenate(collect_chunks(audio, chunks)[0])
-            timeline = SpeechTimestampsMap(chunks, RATE) if chunks else None
+        speech, timeline = speech_only(audio) if vad else (audio, None)
         # With no speech left there is nothing to decode, and the language is read
         # from the whole stretch rather than from nothing.
         spoken_in, probability = (language, 1.0) if language else detect(speech if speech.size else audio)

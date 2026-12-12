@@ -3,10 +3,13 @@
 Audio or video file in, transcript out. Whisper `large-v3-turbo` via
 [faster-whisper](https://github.com/SYSTRAN/faster-whisper), or via
 [mlx-whisper](https://github.com/ml-explore/mlx-examples/tree/main/whisper) on the
-GPU of an Apple Silicon Mac.
+GPU of an Apple Silicon Mac, where [Qwen3-ASR](#qwen3-asr-on-apple-silicon) can be asked
+for instead.
 
 ```bash
-uv tool install git+https://github.com/efebia-com/sbobina
+git clone https://github.com/efebia-com/sbobina && cd sbobina
+uv export --locked --no-dev --no-emit-project --no-hashes -o constraints.txt
+uv tool install . --constraints constraints.txt
 sbobina --check       # which device and compute type it picked
 sbobina meeting.m4a   # -> meeting.txt
 ```
@@ -22,6 +25,13 @@ preloads it by absolute path before CTranslate2 asks for it, on Windows as well 
 Linux — no CUDA Toolkit, no PATH edits. The wheel is ~575 MB (plus ~90 MB of NVRTC, which
 it depends on) and Linux and Windows machines without a GPU download it too.
 
+- The constraints file holds every dependency to the version in `uv.lock`, the ones tested.
+  After a `git pull`, the same two commands update the install.
+  `uv tool install git+https://github.com/efebia-com/sbobina` works too, with the newest
+  version of each dependency instead.
+- `uv tool install` does not check the hashes of what it downloads. To have them checked
+  against `uv.lock`, run `uv sync --locked` in the clone and put the command on PATH with
+  `ln -sf "$PWD/.venv/bin/sbobina" ~/.local/bin/sbobina`.
 - Python 3.14, which uv fetches if the machine has none (3.15 is not possible yet: onnxruntime
   has no wheels for it).
 - Intel Macs are not supported.
@@ -30,8 +40,6 @@ it depends on) and Linux and Windows machines without a GPU download it too.
   download writes in one folder.
 - onnxruntime, which runs the speech detector, has usage telemetry that sends events with a
   machine identifier to its vendor: sbobina turns it off (`ORT_DISABLE_TELEMETRY`).
-- `uv tool install` does not read `uv.lock`. From a clone, `uv sync` installs the locked
-  versions: `ln -sf "$PWD/.venv/bin/sbobina" ~/.local/bin/sbobina` puts that on PATH.
 
 ## Device selection
 
@@ -42,6 +50,20 @@ Silicon Mac the GPU through mlx-whisper, in `float16`: there decoding is greedy
 
 With no `--device`, a machine with no usable GPU runs on the processor. A device asked
 for by name (`--device cuda`, `--device mlx`) and not there is an error.
+
+## Qwen3-ASR on Apple Silicon
+
+`-m qwen3-asr-1.7b` transcribes with Qwen3-ASR 1.7B through
+[mlx-qwen3-asr](https://github.com/moona3k/mlx-qwen3-asr), and takes the times from
+Qwen3-ForcedAligner: a segment ends with a sentence or before a pause. The first run
+downloads about 6.5 GB, both models at a fixed commit, and the process needs about 8.5 GB of
+memory (`large-v3`: about 5). On other devices it is refused.
+
+It has times for German, English, Spanish, French, Italian, Portuguese, Russian, Chinese
+and Cantonese. Another language, given or detected, is refused: use a Whisper model there.
+It says nothing of how sure it is of a detected language, and it has no beam search. When
+it stops early on a piece, caught in a repetition, a warning says that some speech is
+missing.
 
 ## Long audio
 
@@ -79,10 +101,10 @@ refused.
 | `hello` | `schema` (1), `version` | first of all |
 | `status` | `stage`: `waiting_for_lock` or `loading_model`; `waited_s` | a wait for `--lock`, again every 10 s; then the load |
 | `ready` | `device`, `device_name`, `compute_type`, `model` (`repo`, `revision`), `beam_size`, `vad`, `level`, `batch_size` | the model is loaded; the stream is read from here |
-| `language` | `language`, `probability` (null when given), `detected` | once: at the start when given, else with the first segment |
+| `language` | `language`, `probability` (null when given, or when the model says none, as Qwen), `detected` | once: at the start when given, else with the first segment |
 | `segment` | `index` (from 1), `start`, `end`, `text` | as soon as there is one |
 | `progress` | `done_s`, `total_s` (null when unknown) | after each stretch |
-| `warning` | `code` (`segment_discarded`, with `reason`; `audio_skipped`), `message`, `at_s` | something was left out |
+| `warning` | `code` (`segment_discarded`, with `reason`; `audio_skipped`; `piece_cut_short`, with `reason` `repetition` or `length`), `message`, `at_s` | something was left out |
 | `heartbeat` | | every 2 s from the start |
 | `done` | `language`, `language_probability`, `audio_s`, `elapsed_s`, `realtime`, `segments`, `discarded` | last line of a success |
 | `error` | `code`, `message` | last line of a failure |

@@ -335,6 +335,21 @@ wheels = [
 ]
 
 [[package]]
+name = "mlx-qwen3-asr"
+version = "0.4.4"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "huggingface-hub" },
+    { name = "mlx" },
+    { name = "numpy" },
+    { name = "regex" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/33/43/e22f816218dafba76c3c5b58ef5a685e2c418368cccaa690f6804ca9cfc7/mlx_qwen3_asr-0.4.4.tar.gz", hash = "sha256:1431a900bd9e7c0ed5f0c7a021424bedb28fbb81dda1133685ba27d88bba39ff", size = 283264, upload-time = "2026-09-20T02:54:41.011Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/52/34/739a65c4ce4c5de51e53a943fe75d8702a6259286cedef8f8eb7356e42d4/mlx_qwen3_asr-0.4.4-py3-none-any.whl", hash = "sha256:37e7db641c93e7eff9880af856d7492800e5559006671b5fa837184166d35630", size = 182115, upload-time = "2026-09-20T02:54:39.59Z" },
+]
+
+[[package]]
 name = "mlx-whisper"
 version = "0.4.3"
 source = { registry = "https://pypi.org/simple" }
@@ -623,6 +638,7 @@ dependencies = [
     { name = "faster-whisper" },
     { name = "huggingface-hub" },
     { name = "mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
+    { name = "mlx-qwen3-asr", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
     { name = "mlx-whisper", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
     { name = "numpy" },
     { name = "nvidia-cublas-cu12", marker = "sys_platform != 'darwin'" },
@@ -644,6 +660,7 @@ requires-dist = [
     { name = "faster-whisper", specifier = ">=1.2.1" },
     { name = "huggingface-hub", specifier = ">=1.30.0" },
     { name = "mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = ">=0.32.5" },
+    { name = "mlx-qwen3-asr", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = ">=0.4.4" },
     { name = "mlx-whisper", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = ">=0.4.3" },
     { name = "numpy", specifier = ">=2.5.3" },
     { name = "nvidia-cublas-cu12", marker = "sys_platform != 'darwin'", specifier = ">=12.3" },

@@ -22,7 +22,7 @@ import models
 from audio import RATE, Chunk, Chunker
 from level import raise_quiet
 from log import log
-from segments import Heard, Segment, Spoken, fault
+from segments import CutShort, Heard, Segment, Spoken, fault
 
 
 @dataclass(frozen=True)
@@ -78,7 +78,8 @@ class Finished:
     discarded: int
 
 
-type Event = Loaded | Opened | Language | Decoded | Discarded | Advanced | Skipped | Finished
+# CutShort is among them as the engine says it, its time counted from the first sample.
+type Event = Loaded | Opened | Language | Decoded | Discarded | CutShort | Advanced | Skipped | Finished
 
 
 # The blocks of an audio.AudioStream, and what it had to leave out.
@@ -107,7 +108,12 @@ class _Transcript:
         if not audio.silent(samples):
             spoken, heard = self._engine.decode(samples, self.language)
             for raw in spoken:
-                yield from self._segment(raw, heard, chunk.start_s)
+                if isinstance(raw, CutShort):
+                    at_s = chunk.start_s + raw.at_s
+                    log.warning("transcript cut short", reason=raw.reason, at_s=round(at_s, 3))
+                    yield CutShort(raw.reason, at_s)
+                else:
+                    yield from self._segment(raw, heard, chunk.start_s)
         yield Advanced(chunk.start_s + chunk.seconds)
 
     def _segment(self, raw: Spoken, heard: Heard, offset_s: float) -> Iterator[Event]:
@@ -122,7 +128,8 @@ class _Transcript:
         # Kept from the first stretch with speech in it: a recording is in one language, and
         # a last stretch of a few words is not a good place to ask again.
         if self.language is None:
-            self.language, self.probability = heard.language, float(heard.language_probability)
+            probability = heard.language_probability
+            self.language, self.probability = heard.language, None if probability is None else float(probability)
             yield Language(self.language, self.probability, detected=True)
         self.segments += 1
         start, end = offset_s + float(raw.start), offset_s + float(raw.end)
@@ -170,6 +177,7 @@ def transcribe(engine: models.Engine, source: Source, language: str | None) -> I
 # first, so that a file that cannot be read says so before a model is loaded, and decoded
 # only after `Loaded`.
 def run(options: models.Options, resolved: machine.Backend, path: Path, language: str | None) -> Iterator[Event]:
+    models.check_language(options.model, language)
     with audio.open_input(path) as stream:
         engine = models.load(options, resolved)
         yield Loaded(engine)

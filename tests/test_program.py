@@ -31,6 +31,7 @@ from types import SimpleNamespace
 import engine_ctranslate2
 import machine
 import main
+from segments import CutShort
 
 behaviour, gate = sys.argv[1], Path(sys.argv[2])
 heard = SimpleNamespace(language="it", language_probability=0.99)
@@ -51,6 +52,9 @@ def decode(audio, language):
         raise RuntimeError("CUDA failed with error out of memory")
     if behaviour == "broken":
         raise ValueError("something nobody expected")
+    if behaviour == "cut-short":
+        unsure = SimpleNamespace(language="it", language_probability=None)
+        return [spoken(0.0, 1.0, "good"), CutShort("repetition", 0.5)], unsure
     if behaviour == "bad-segments":
         return [spoken(float("nan"), 1.0, "x"), spoken(2.0, 1.0, "y"), spoken(0.0, 1.0, "good")], heard
     return [spoken(0.0, 1.0, "parole segrete")], heard
@@ -254,6 +258,22 @@ def test_a_segment_left_out_is_a_warning_without_its_text(start: Start) -> None:
     ]
     assert not any("text" in line for line in warnings)
     assert (lines[-1]["segments"], lines[-1]["discarded"]) == (1, 2)
+
+
+# A model that stops early and names a language without saying how sure it is.
+def test_speech_the_model_left_unsaid_is_a_warning_and_no_probability_is_null(start: Start) -> None:
+    program = start(["-", "-f", "jsonl"], "cut-short")
+    program.send(matroska_bytes(tone(3)))
+    lines = program.finish()
+
+    language = next(line for line in lines if line["type"] == "language")
+    assert (language["language"], language["probability"], language["detected"]) == ("it", None, True)
+    warnings = [line for line in lines if line["type"] == "warning"]
+    assert [(line["code"], line["reason"], line["at_s"]) for line in warnings] == [
+        ("piece_cut_short", "repetition", 0.5)
+    ]
+    done = lines[-1]
+    assert (done["type"], done["segments"], done["discarded"], done["language_probability"]) == ("done", 1, 0, None)
 
 
 @pytest.mark.parametrize(

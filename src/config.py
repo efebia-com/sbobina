@@ -84,3 +84,16 @@ MLX_MODELS = {
     "large": "mlx-community/whisper-large-v3-mlx",
     "large-v3": "mlx-community/whisper-large-v3-mlx",
 }
+
+
+# A model repo at one commit of it.
+@dataclass(frozen=True)
+class Checkpoint:
+    repo: str
+    revision: str
+
+
+# Qwen3-ASR, on an Apple Silicon GPU only (engine_qwen.py): the model, and the aligner that
+# says when each of its words was spoken. Pinned to the commits that were measured.
+QWEN_MODELS = {"qwen3-asr-1.7b": Checkpoint("Qwen/Qwen3-ASR-1.7B", "7278e1e70fe206f11671096ffdd38061171dd6e5")}
+QWEN_ALIGNER = Checkpoint("Qwen/Qwen3-ForcedAligner-0.6B", "c7cbfc2048c462b0d63a45797104fc9db3ad62b7")

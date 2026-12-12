@@ -76,6 +76,8 @@ def warn(event: session.Event) -> None:
         note(f"a segment with impossible values was left out ({event.reason}, around {event.at_s:.0f}s)")
     elif isinstance(event, session.Skipped):
         note(f"{event.packets} corrupt audio packets were left out (the first around {event.at_s:.0f}s)")
+    elif isinstance(event, session.CutShort):
+        note(f"the model stopped early ({event.reason}, around {event.at_s:.0f}s): some speech is missing")
 
 
 def _show_language(progress: Progress, task: TaskID, event: session.Language) -> None:

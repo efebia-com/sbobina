@@ -7,8 +7,9 @@ from pathlib import Path
 
 import engine_ctranslate2
 import engine_mlx
+import engine_qwen
 import machine
-from config import MLX_MODELS, MODELS, Settings
+from config import MLX_MODELS, MODELS, QWEN_ALIGNER, QWEN_MODELS, Checkpoint, Settings
 from errors import ModelUnavailableError, UnknownModelError, UnsupportedOptionError, reason
 from log import log
 from segments import Decode
@@ -50,16 +51,28 @@ class Engine:
 #
 # Anyone wanting their own checkpoint passes it as 'user/repo': the slash is the
 # criterion, because none of the aliases contains one. It has to be in the
-# format of the device: CTranslate2's, or MLX's on an Apple Silicon GPU.
+# format of the device: CTranslate2's, or MLX's on an Apple Silicon GPU. Qwen is by its
+# alias only, and on an Apple Silicon GPU only.
 def resolve_model(name: str, device: str) -> str:
+    if name in QWEN_MODELS:
+        if device != machine.DEVICE_MLX:
+            message = f"{name} runs on an Apple Silicon GPU only"
+            raise UnsupportedOptionError(message)
+        return QWEN_MODELS[name].repo
     if "/" in name:
         return name
     models = MLX_MODELS if device == machine.DEVICE_MLX else MODELS
     if name not in models:
-        known = ", ".join(models)
+        known = ", ".join([*models, *QWEN_MODELS] if device == machine.DEVICE_MLX else models)
         message = f"unknown model '{name}'; available: {known}"
         raise UnknownModelError(message)
     return models[name]
+
+
+# A language given for a model that cannot do it is refused before the model is loaded.
+def check_language(model: str, language: str | None) -> None:
+    if model in QWEN_MODELS and language is not None:
+        engine_qwen.language_name(language)
 
 
 # How many windows to decode together.
@@ -94,7 +107,7 @@ def resolve_beam_size(requested: int | None, device: str) -> int:
     if device != machine.DEVICE_MLX:
         return Settings.beam_size if requested is None else requested
     if requested not in (None, 1):
-        message = "mlx-whisper has no beam search: on an Apple Silicon GPU --beam-size can only be 1"
+        message = "there is no beam search on an Apple Silicon GPU: --beam-size can only be 1"
         raise UnsupportedOptionError(message)
     return 1
 
@@ -107,6 +120,15 @@ def _snapshot(repo: str, model_dir: Path | None, fetch: Callable[[str, Path | No
     return path, Path(path).name
 
 
+# The model and the aligner of Qwen, downloaded and loaded: the decode function and the
+# folder of the model.
+def _load_qwen(checkpoint: Checkpoint, model_dir: Path | None, *, compute_type: str, vad: bool) -> tuple[str, Decode]:
+    path = engine_qwen.fetch(checkpoint, model_dir)
+    aligner_path = engine_qwen.fetch(QWEN_ALIGNER, model_dir)
+    log.info("aligner", repo=QWEN_ALIGNER.repo, revision=QWEN_ALIGNER.revision)
+    return path, engine_qwen.load(path, aligner_path, compute_type=compute_type, vad=vad)
+
+
 # Load the model *options* names onto the device *resolved* chose.
 def load(options: Options, resolved: machine.Backend) -> Engine:
     repo = resolve_model(options.model, resolved.device)
@@ -117,11 +139,16 @@ def load(options: Options, resolved: machine.Backend) -> Engine:
 
     loading_since = time.monotonic()
     on_mlx = resolved.device == machine.DEVICE_MLX
+    checkpoint = QWEN_MODELS.get(options.model)
     try:
-        path, revision = _snapshot(repo, options.model_dir, engine_mlx.fetch if on_mlx else engine_ctranslate2.fetch)
-        if on_mlx:
+        if checkpoint:
+            path, decode = _load_qwen(checkpoint, options.model_dir, compute_type=resolved.compute_type, vad=vad)
+            revision = checkpoint.revision
+        elif on_mlx:
+            path, revision = _snapshot(repo, options.model_dir, engine_mlx.fetch)
             decode = engine_mlx.load(path, compute_type=resolved.compute_type, vad=vad)
         else:
+            path, revision = _snapshot(repo, options.model_dir, engine_ctranslate2.fetch)
             decode = engine_ctranslate2.load(
                 path,
                 device=resolved.device,

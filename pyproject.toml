@@ -31,6 +31,8 @@ dependencies = [
     # The Apple Silicon GPU (engine_mlx.py), which CTranslate2 cannot use.
     "mlx>=0.32.5; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "mlx-whisper>=0.4.3; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    # Qwen3-ASR and its forced aligner on the same GPU (engine_qwen.py): a third-party port.
+    "mlx-qwen3-asr>=0.4.4; sys_platform == 'darwin' and platform_machine == 'arm64'",
     # The CUDA libraries as a Python wheel, not as a CUDA Toolkit to install by hand: it is
     # what makes `uv tool install` and `uv sync` enough on an NVIDIA machine, Windows
     # included, where nobody feels like fixing their PATH. cuda_libs.py then makes
@@ -106,9 +108,17 @@ pythonpath = ["src"]
 python-platform = "all"
 
 [tool.ty.analysis]
-# Installed on Apple Silicon Macs only (the marker on mlx-whisper), so absent from the
+# Installed on Apple Silicon Macs only (the markers on the MLX packages), so absent from the
 # venv everywhere else, where the checks usually run.
-allowed-unresolved-imports = ["mlx.core", "mlx_whisper", "mlx_whisper.audio", "mlx_whisper.transcribe"]
+allowed-unresolved-imports = [
+    "mlx.core",
+    "mlx_qwen3_asr",
+    "mlx_qwen3_asr.chunking",
+    "mlx_qwen3_asr.forced_aligner",
+    "mlx_whisper",
+    "mlx_whisper.audio",
+    "mlx_whisper.transcribe",
+]
 
 [tool.ty.terminal]
 # A warning that does not fail the check is a warning nobody reads.

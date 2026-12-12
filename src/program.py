@@ -134,6 +134,9 @@ class _Run:
             case session.Skipped(packets=packets, at_s=at_s):
                 message = f"{packets} corrupt audio packets were left out"
                 self._wire.send("warning", code="audio_skipped", message=message, at_s=_seconds(at_s))
+            case session.CutShort(reason=why, at_s=at_s):
+                message = "the model stopped early: some speech is missing from the transcript"
+                self._wire.send("warning", code="piece_cut_short", message=message, reason=why, at_s=_seconds(at_s))
             case session.Finished():
                 self.done = {
                     "language": event.language,

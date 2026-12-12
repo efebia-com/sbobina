@@ -1,4 +1,4 @@
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -7,13 +7,15 @@ import numpy as np
 import pytest
 
 import engine_ctranslate2
+import engine_qwen
+import models
 import session
 from audio import RATE
-from config import MLX_MODELS, MODELS, Settings
+from config import MLX_MODELS, MODELS, QWEN_ALIGNER, QWEN_MODELS, Checkpoint, Settings
 from errors import ModelUnavailableError, UnknownModelError, UnsupportedOptionError, code_of
 from machine import DEVICE_CPU, DEVICE_CUDA, DEVICE_MLX, Backend
-from models import Engine, Options, load, resolve_batch_size, resolve_beam_size, resolve_model
-from segments import Segment, fault
+from models import Engine, Options, check_language, load, resolve_batch_size, resolve_beam_size, resolve_model
+from segments import CutShort, Segment, fault
 from session import Advanced, Decoded, Discarded, Event, Finished, Language, Skipped
 from tests.sounds import silence, tone
 
@@ -32,7 +34,7 @@ class _Raw:
 @dataclass(frozen=True)
 class _Info:
     language: str
-    language_probability: float
+    language_probability: float | None
 
 
 @dataclass
@@ -46,7 +48,9 @@ class _Source:
             yield self.audio[start : start + RATE]
 
 
-def _engine(decode: Callable[[np.ndarray, str | None], tuple[list[_Raw], _Info]], *, level: bool = True) -> Engine:
+def _engine(
+    decode: Callable[[np.ndarray, str | None], tuple[Iterable[_Raw | CutShort], _Info]], *, level: bool = True
+) -> Engine:
     return Engine(repo="fake/whisper", revision=None, beam_size=5, batch_size=1, vad=True, level=level, decode=decode)
 
 
@@ -197,6 +201,95 @@ def test_what_the_audio_had_to_leave_out_is_passed_on() -> None:
     engine = _engine(lambda _audio, _language: ([], _Info("en", 0.9)))
     events = list(session.transcribe(engine, _Source(tone(3), skipped=2, skipped_at_s=1.5), None))
     assert Skipped(2, 1.5) in events
+
+
+def test_a_model_that_gives_no_probability_still_settles_the_language() -> None:
+    engine = _engine(lambda _audio, _language: ([_Raw(0.0, 1.0, "ciao")], _Info("it", None)))
+
+    events = _events(engine, tone(3))
+
+    assert events[0] == Language("it", None, detected=True)
+    finished = events[-1]
+    assert isinstance(finished, Finished)
+    assert (finished.language, finished.language_probability) == ("it", None)
+
+
+# The engine says where in its stretch: the event, where in the recording.
+def test_a_place_the_model_stopped_early_is_passed_on_in_the_times_of_the_recording() -> None:
+    def decode(_audio: np.ndarray, _language: str | None) -> tuple[list[_Raw | CutShort], _Info]:
+        return [_Raw(0.0, 1.0, "ciao"), CutShort("repetition", 2.0)], _Info("it", None)
+
+    events = _events(_engine(decode), tone(600))
+
+    first_stretch_s = next(event.done_s for event in events if isinstance(event, Advanced))
+    assert [event for event in events if isinstance(event, CutShort)] == [
+        CutShort("repetition", 2.0),
+        CutShort("repetition", first_stretch_s + 2.0),
+    ]
+    finished = events[-1]
+    assert isinstance(finished, Finished)
+    assert (finished.segments, finished.discarded) == (2, 0)
+
+
+def test_qwen_is_on_an_apple_gpu_only() -> None:
+    assert resolve_model("qwen3-asr-1.7b", DEVICE_MLX) == "Qwen/Qwen3-ASR-1.7B"
+    for device in (DEVICE_CUDA, DEVICE_CPU):
+        with pytest.raises(UnsupportedOptionError, match="Apple Silicon"):
+            resolve_model("qwen3-asr-1.7b", device)
+
+
+def test_only_on_an_apple_gpu_is_qwen_listed_among_the_models() -> None:
+    with pytest.raises(UnknownModelError, match=r"qwen3-asr-1\.7b"):
+        resolve_model("enormous", DEVICE_MLX)
+    with pytest.raises(UnknownModelError) as raised:
+        resolve_model("enormous", DEVICE_CUDA)
+    assert "qwen" not in str(raised.value)
+
+
+def test_a_language_qwen_cannot_time_is_refused_before_anything_is_opened(monkeypatch: pytest.MonkeyPatch) -> None:
+    def load_it(*_args: object) -> None:
+        pytest.fail("the model was loaded")
+
+    monkeypatch.setattr(models, "load", load_it)
+    backend = Backend(device=DEVICE_MLX, compute_type="float16", gpu_name=None)
+    run = session.run(Options(model="qwen3-asr-1.7b"), backend, Path("missing.wav"), "nl")
+
+    with pytest.raises(UnsupportedOptionError, match="'nl'"):
+        next(run)
+
+
+def test_a_language_is_checked_only_for_a_model_that_limits_them() -> None:
+    check_language("turbo", "nl")
+    check_language("qwen3-asr-1.7b", None)
+    check_language("qwen3-asr-1.7b", "it")
+
+
+def test_qwen_loads_with_its_aligner_at_the_pinned_commits(monkeypatch: pytest.MonkeyPatch) -> None:
+    fetched: list[Checkpoint] = []
+    loaded: dict[str, object] = {}
+
+    def fetch(checkpoint: Checkpoint, _model_dir: Path | None) -> str:
+        fetched.append(checkpoint)
+        return f"/cache/{checkpoint.revision}"
+
+    def load_it(path: str, aligner_path: str, **settings: object) -> None:
+        loaded.update(path=path, aligner_path=aligner_path, **settings)
+
+    monkeypatch.setattr(engine_qwen, "fetch", fetch)
+    monkeypatch.setattr(engine_qwen, "load", load_it)
+
+    engine = load(Options(model="qwen3-asr-1.7b"), Backend(DEVICE_MLX, "float16", None))
+
+    model = QWEN_MODELS["qwen3-asr-1.7b"]
+    assert fetched == [model, QWEN_ALIGNER]
+    assert (engine.repo, engine.revision) == (model.repo, model.revision)
+    assert (engine.beam_size, engine.batch_size, engine.vad) == (1, 1, True)
+    assert loaded == {
+        "path": f"/cache/{model.revision}",
+        "aligner_path": f"/cache/{QWEN_ALIGNER.revision}",
+        "compute_type": "float16",
+        "vad": True,
+    }
 
 
 def test_an_alias_becomes_the_matching_converted_repo() -> None:

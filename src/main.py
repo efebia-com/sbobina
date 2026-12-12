@@ -21,7 +21,7 @@ import output
 import program
 import serve as serve_module
 import transcript
-from config import MODELS, Settings
+from config import MODELS, QWEN_MODELS, Settings
 from errors import reason
 from log import LOG_FILE, setup_logging
 
@@ -126,7 +126,7 @@ def _run_program(job: program.Job, log_dir: Path) -> None:
     "--model",
     default=Settings.model,
     show_default=True,
-    help=f"Alias ({', '.join(MODELS)}) or a Hugging Face repo.",
+    help=f"Alias ({', '.join(MODELS)}; on Apple Silicon also {', '.join(QWEN_MODELS)}) or a Hugging Face repo.",
 )
 @click.option(
     "--device",
