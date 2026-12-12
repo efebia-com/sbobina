@@ -115,8 +115,8 @@ def test_on_linux_cublaslt_is_preloaded_before_cublas_and_with_rtld_global(
     assert all(kwargs["mode"] == ctypes.RTLD_GLOBAL for _, kwargs in calls)
 
 
-# CT2 4.6.3 reimplemented Conv1d in pure CUDA and made cuDNN optional; 4.8.2, the
-# version we lock, names it in no binary. The cuDNN wheel left pyproject,
+# CT2 4.6.3 reimplemented Conv1d in pure CUDA and made cuDNN optional; the libraries of
+# 4.9.2, the version we lock, do not name it. The cuDNN wheel left pyproject,
 # so a preload entry here would hunt for a library the venv no longer installs — and
 # the two have to move together or the preload logs a failure on every run.
 def test_cudnn_is_not_preloaded_on_any_platform_because_ctranslate2_stopped_needing_it(

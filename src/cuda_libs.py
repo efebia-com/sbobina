@@ -9,7 +9,7 @@
 # cuDNN used to be on that list. Up to CT2 4.6.2 the CUDA backend needed it, so the
 # venv carried `nvidia-cudnn-cu12` and this module preloaded `libcudnn.so.9`. CT2
 # 4.6.3 (#1949) reimplemented Conv1d in pure CUDA and made cuDNN optional; the
-# 4.8.2 binaries we lock mention it nowhere, on either platform, which is why
+# libraries of the 4.9.2 we lock do not name it, on either platform, which is why
 # neither the wheel nor the preload entry is here any more. Going back below CT2
 # 4.6.3 brings both back together — see the nvidia-cublas-cu12 dependency in pyproject.toml.
 #

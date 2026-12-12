@@ -47,11 +47,12 @@ dependencies = [
     # only" rule), because CT2 was linked against the libcudnn.so.9 SONAME and cuDNN 10
     # would have failed at load time rather than during resolution. CT2 4.6.3 (#1949,
     # January 2026) reimplemented Conv1d in pure CUDA and made cuDNN optional; we lock
-    # 4.8.2, whose binaries contain zero references to cudnn on both Linux
-    # (libctranslate2.so) and Windows (ctranslate2.dll). Dropping it saves 751 MB of
-    # download and 1.18 GB in the venv, and a real GPU transcription was verified without
-    # it. If this project ever has to go back below CT2 4.6.3, cuDNN 9 and its <10 ceiling
-    # come back together with it, and so does the libcudnn.so.9 entry in cuda_libs.py.
+    # 4.9.2, whose libctranslate2.so and ctranslate2.dll do not name cuDNN (the Windows
+    # wheel carries a small cudnn64_9.dll of its own, which ctranslate2.dll does not use).
+    # Dropping it saves 751 MB of download and 1.18 GB in the venv, and a real GPU
+    # transcription was verified without it. If this project ever has to go back below CT2
+    # 4.6.3, cuDNN 9 and its <10 ceiling come back together with it, and so does the
+    # libcudnn.so.9 entry in cuda_libs.py.
     #
     # cuBLAS needs no such ceiling even though cuda_libs preloads it by SONAME too: NVIDIA
     # puts the CUDA major in the package name, so a cuBLAS 13 would be published as
