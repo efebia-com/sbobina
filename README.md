@@ -65,7 +65,8 @@ no times for, when the GPU's share of memory or the memory free at that moment i
 10 GB, with `--serve` and with `--compute-type float32`. With no `-l`, `large-v3` first
 hears the language on the first stretch with speech, then makes way for Qwen3-ASR when it
 is one of its nine: the two are never in memory together. This adds a couple of seconds to
-the start.
+the start. With no `-l`, a recording with no speech anywhere does not load Qwen3-ASR:
+`large-v3` is the model named, and the transcript is empty.
 
 The aliases `turbo` and `large-v3` load the commit of the model that was measured; a repo
 named in full loads its newest.

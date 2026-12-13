@@ -34,7 +34,7 @@ The rule was written after these measurements, to make the choice repeatable. A 
 
 With no `-m`, an Apple Silicon GPU runs large-v3 instead of Qwen3-ASR:
 
-- for a language Qwen3-ASR has no times for. A language given with `-l` settles the model at once. With no `-l`, large-v3 hears the language on the first stretch of audio with speech: for one of the nine it is let go and Qwen3-ASR is loaded, so the two are never in memory together, and for another it goes on with the transcript. Qwen3-ASR is not asked to hear it: it knows fewer languages than Whisper, and one it does not know could be named as another.
+- for a language Qwen3-ASR has no times for. A language given with `-l` settles the model at once. With no `-l`, large-v3 hears the language on the first stretch of audio with speech: for one of the nine it is let go and Qwen3-ASR is loaded, so the two are never in memory together, and for another it goes on with the transcript. Qwen3-ASR is not asked to hear it: it knows fewer languages than Whisper, and one it does not know could be named as another. With no `-l`, audio with no speech anywhere also stays on large-v3: there is nothing to transcribe, and Qwen3-ASR is not loaded for it.
 - when the memory Metal recommends for a process, or the memory free at that moment, is under 10 GB. The measured peak of Qwen3-ASR with its aligner is 8.16 GB.
 - for `--serve`, which loads before any request says its language. On the short sentences Qwen3-ASR was not significantly better.
 - for `--compute-type float32`, in which Qwen3-ASR was not measured.

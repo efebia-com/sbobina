@@ -241,7 +241,10 @@ def run(options: models.Options, resolved: machine.Backend, path: Path, language
         with audio.decoding(stream) as source:
             chunks = _Chunks(source)
             quiet, first, heard = _first_speech(chunks, options, resolved, chosen.otherwise)
-            engine = models.load(options, resolved, language=None if heard is None else heard.language)
+            # With no speech anywhere there is nothing to decode: the model that listens for
+            # the language stands for the run, and the larger one is not loaded for nothing.
+            runs = chosen.otherwise if heard is None else planning.plan(resolved, options, language=heard.language)
+            engine = models.load_planned(runs, resolved, options.model_dir)
             yield Loaded(engine)
             yield Opened(source.total_s)
             # A stretch with no speech has nothing to say: it only counts as done.

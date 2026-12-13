@@ -84,6 +84,11 @@ def hear_language(
 # given or heard; `serving` is --serve.
 def load(options: Options, resolved: machine.Backend, *, language: str | None = None, serving: bool = False) -> Engine:
     chosen = planning.plan(resolved, options, language=language, serving=serving)
+    return load_planned(chosen, resolved, options.model_dir)
+
+
+# Load what `chosen` says, the model downloaded into `model_dir` if it is not there yet.
+def load_planned(chosen: planning.Plan, resolved: machine.Backend, model_dir: Path | None) -> Engine:
     vad, beam_size, batch_size = chosen.vad, chosen.beam_size, chosen.batch_size
     for warning in chosen.warnings:
         log.warning("plan", warning=warning)
@@ -94,13 +99,13 @@ def load(options: Options, resolved: machine.Backend, *, language: str | None = 
     checkpoint = QWEN_MODELS.get(chosen.model)
     try:
         if checkpoint:
-            path, decode = _load_qwen(checkpoint, options.model_dir, compute_type=resolved.compute_type, vad=vad)
+            path, decode = _load_qwen(checkpoint, model_dir, compute_type=resolved.compute_type, vad=vad)
             revision = checkpoint.revision
         elif on_mlx:
-            path, revision = _snapshot(chosen, options.model_dir, engine_mlx.fetch)
+            path, revision = _snapshot(chosen, model_dir, engine_mlx.fetch)
             decode = engine_mlx.load(path, compute_type=resolved.compute_type, vad=vad)
         else:
-            path, revision = _snapshot(chosen, options.model_dir, engine_ctranslate2.fetch)
+            path, revision = _snapshot(chosen, model_dir, engine_ctranslate2.fetch)
             decode = engine_ctranslate2.load(
                 path,
                 device=resolved.device,

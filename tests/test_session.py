@@ -566,14 +566,20 @@ def test_the_language_is_heard_on_the_first_stretch_with_speech(
     assert finished.audio_s == len(opening) / RATE + 300
 
 
-def test_an_audio_with_no_speech_at_all_is_done_with_no_language(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+# Silence is not even listened to, and noise in which no language is heard is not decoded:
+# neither is worth loading Qwen for.
+@pytest.mark.parametrize(
+    ("audio", "heard"), [(silence(3), ()), (tone(3), (None,))], ids=["silence", "no speech in the noise"]
+)
+def test_an_audio_with_no_speech_at_all_is_done_without_loading_qwen(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, audio: np.ndarray, heard: tuple[None, ...]
 ) -> None:
-    calls = _fake_apple(monkeypatch, None)
+    calls = _fake_apple(monkeypatch, *heard)
 
-    _repo, events = _run(tone(3), tmp_path)
+    repo, events = _run(audio, tmp_path)
 
-    assert calls == ["large-v3 hears", "load qwen"]
+    assert repo == _LARGE_REPO
+    assert calls == [*["large-v3 hears"] * len(heard), "load large-v3"]
     assert [type(event) for event in events] == [Loaded, Opened, Advanced, Finished]
     finished = events[-1]
     assert isinstance(finished, Finished)
