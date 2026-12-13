@@ -4,18 +4,22 @@
 # Nothing here asks the hardware, the network or the disk: what the machine is comes in as
 # a Backend.
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 
 import machine
 from config import (
     APPLE_GPU,
+    APPLE_GPU_WHISPER,
     MEMORY_GB,
     MLX_MODELS,
     MODELS,
     NVIDIA_GPU,
     PINNED,
     PROCESSOR,
+    QWEN_LANGUAGES,
+    QWEN_MEMORY,
     QWEN_MODELS,
     REAL_TIME_MARGIN,
     TURBO_SPEED_PER_CORE,
@@ -62,10 +66,20 @@ class Plan:
     # (what, why), one for each choice.
     reasons: tuple[tuple[str, str], ...]
     warnings: tuple[str, ...]
+    # Set while the model waits for the language of the audio: what runs instead of `model`
+    # for a language that one has no times for. Its model is also the one that hears the
+    # language (models.py).
+    otherwise: Plan | None = None
+
+
+# The measured defaults of a kind of device, the preferred one first.
+def _defaults_of(device: str) -> tuple[Default, ...]:
+    defaults = {machine.DEVICE_MLX: (APPLE_GPU, APPLE_GPU_WHISPER), machine.DEVICE_CUDA: (NVIDIA_GPU,)}
+    return defaults.get(device, (PROCESSOR,))
 
 
 def _default_of(device: str) -> Default:
-    return {machine.DEVICE_MLX: APPLE_GPU, machine.DEVICE_CUDA: NVIDIA_GPU}.get(device, PROCESSOR)
+    return _defaults_of(device)[0]
 
 
 # From alias ('turbo') to the Hugging Face repo of *device*'s format, letting explicit repos
@@ -175,15 +189,31 @@ def _warnings(backend: machine.Backend, repo: str, model: str, speed: float | No
     return tuple(warnings)
 
 
-# `device` and `compute_type` are what the command line said, to say where each came from.
-def plan(
-    backend: machine.Backend,
-    options: Options,
-    *,
-    device: str = machine.DEVICE_AUTO,
-    compute_type: str = machine.COMPUTE_AUTO,
+def _short_of_memory(backend: machine.Backend) -> str | None:
+    need = f"Qwen3-ASR needs {QWEN_MEMORY / 1e9:.0f} GB"
+    if backend.memory is not None and backend.memory < QWEN_MEMORY:
+        return f"{need} and Metal recommends {backend.memory / 1e9:.1f} GB at most here"
+    if backend.free_memory is not None and backend.free_memory < QWEN_MEMORY:
+        return f"{need} and only {backend.free_memory / 1e9:.1f} GB are free now"
+    return None
+
+
+# Why Qwen3-ASR cannot be the default of an Apple Silicon GPU for this request, None when it
+# can.
+def _why_not_qwen(backend: machine.Backend, language: str | None, *, serving: bool) -> str | None:
+    if language is not None and language.lower() not in QWEN_LANGUAGES:
+        return f"Qwen3-ASR has no times for '{language}'"
+    if serving:
+        return "--serve loads before it knows the language of any request, and large-v3 does them all"
+    if backend.compute_type != "float16":
+        return "Qwen3-ASR was measured in float16 only"
+    return _short_of_memory(backend)
+
+
+# The plan with the values of `default` wherever the command line does not say.
+def _build(
+    backend: machine.Backend, options: Options, default: Default, why_model: str, *, device: str, compute_type: str
 ) -> Plan:
-    default = _default_of(backend.device)
     model = default.model if options.model is None else options.model
     repo = resolve_model(model, backend.device)
     vad = default.vad if options.vad is None else options.vad
@@ -199,7 +229,7 @@ def plan(
         batch_why = default.why_batch if options.batch_size is None else _GIVEN
     reasons = (
         ("device", _device_why(backend.device, device)),
-        ("model", default.why_model if options.model is None else _GIVEN),
+        ("model", why_model if options.model is None else _GIVEN),
         ("compute type", _compute_why(backend, compute_type)),
         ("beam", default.why_beam if options.beam_size is None else _GIVEN),
         ("vad", default.why_vad if options.vad is None else _GIVEN),
@@ -207,12 +237,14 @@ def plan(
         ("level", "quiet speech is raised before the VAD and the model" if options.level is None else _GIVEN),
     )
 
-    # Speeds are those of the default model: another one has none to show.
-    measured = repo == resolve_model(default.model, backend.device)
+    # Speeds are those of the measured defaults: another model has none to show.
+    measured = next(
+        (known for known in _defaults_of(backend.device) if resolve_model(known.model, backend.device) == repo), None
+    )
     turbo_speed = _turbo_speed(backend) if measured and backend.device == machine.DEVICE_CPU else None
-    speed = default.speed if measured else None
+    speed = measured.speed if measured else None
     if turbo_speed is not None:
-        speed = f"about {turbo_speed:.1f}x real time, {default.speed}"
+        speed = f"about {turbo_speed:.1f}x real time, {speed}"
 
     return Plan(
         model=model,
@@ -226,3 +258,35 @@ def plan(
         reasons=reasons,
         warnings=_warnings(backend, repo, model, turbo_speed),
     )
+
+
+# `language` is the one given or heard, None when it is not known yet. `serving` is --serve,
+# which loads one model for requests that each bring their own language. `device` and
+# `compute_type` are what the command line said, to say where each came from.
+def plan(
+    backend: machine.Backend,
+    options: Options,
+    *,
+    language: str | None = None,
+    serving: bool = False,
+    device: str = machine.DEVICE_AUTO,
+    compute_type: str = machine.COMPUTE_AUTO,
+) -> Plan:
+    build = partial(_build, backend, options, device=device, compute_type=compute_type)
+    # Only the default model of an Apple Silicon GPU depends on the request.
+    if backend.device != machine.DEVICE_MLX or options.model is not None:
+        default = _default_of(backend.device)
+        return build(default, default.why_model)
+
+    refused = _why_not_qwen(backend, language, serving=serving)
+    if refused is not None:
+        chosen = build(APPLE_GPU_WHISPER, refused)
+        # Another model than usual for want of memory is worth saying out loud.
+        if refused == _short_of_memory(backend):
+            return replace(chosen, warnings=(f"{refused}: {chosen.model} runs instead", *chosen.warnings))
+        return chosen
+    if language is not None:
+        return build(APPLE_GPU, f"{APPLE_GPU.why_model}; it has times for '{language}'")
+    chosen = build(APPLE_GPU, f"{APPLE_GPU.why_model}; {APPLE_GPU_WHISPER.model} hears the language first")
+    otherwise = build(APPLE_GPU_WHISPER, "Qwen3-ASR has no times for the language heard")
+    return replace(chosen, otherwise=otherwise)

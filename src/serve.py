@@ -170,8 +170,8 @@ def run(options: models.Options, device: str, compute_type: str, *, lock_file: P
         if lock_file:
             lock.take(lock_file, console.waiting_for_lock)
         resolved = machine.resolve(device, compute_type)
-        console.describe(resolved, planning.plan(resolved, options))
-        engine = models.load(options, resolved)
+        console.describe(resolved, planning.plan(resolved, options, serving=True))
+        engine = models.load(options, resolved, serving=True)
     except Exception as exc:  # noqa: BLE001
         # Best-effort boundary, as in the one-shot path: a compute type the card
         # does not have, an unknown model, a download that fails, VRAM that is not there.

@@ -3,8 +3,9 @@
 Audio or video file in, transcript out. Whisper via
 [faster-whisper](https://github.com/SYSTRAN/faster-whisper), or via
 [mlx-whisper](https://github.com/ml-explore/mlx-examples/tree/main/whisper) on the
-GPU of an Apple Silicon Mac, where [Qwen3-ASR](#qwen3-asr-on-apple-silicon) can be asked
-for instead. Which model and settings run [depends on the machine](#what-runs-by-default).
+GPU of an Apple Silicon Mac, where [Qwen3-ASR](#qwen3-asr-on-apple-silicon) runs by
+default for the languages it can time. Which model and settings run
+[depends on the machine](#what-runs-by-default).
 
 ```bash
 git clone https://github.com/efebia-com/sbobina && cd sbobina
@@ -35,9 +36,11 @@ it depends on) and Linux and Windows machines without a GPU download it too.
 - Python 3.14, which uv fetches if the machine has none (3.15 is not possible yet: onnxruntime
   has no wheels for it).
 - Intel Macs are not supported.
-- First run downloads the model into the Hugging Face cache (~3.1 GB for `large-v3` on a
-  Mac, ~1.6 GB for `turbo` elsewhere), then works offline. `--model-dir` moves the models;
-  set `HF_HOME` to keep everything the download writes in one folder.
+- First run downloads the model into the Hugging Face cache, then works offline:
+  ~1.6 GB for `turbo`; on a Mac ~6.5 GB for Qwen3-ASR and its aligner, and ~3.1 GB more
+  for `large-v3`, fetched the first time no `-l` is given or `large-v3` has to run.
+  `--model-dir` moves the models; set `HF_HOME` to keep everything the download writes in
+  one folder.
 - onnxruntime, which runs the speech detector, has usage telemetry that sends events with a
   machine identifier to its vendor: sbobina turns it off (`ORT_DISABLE_TELEMETRY`).
 
@@ -48,7 +51,7 @@ and each option wins over its own.
 
 | Machine | Model | Compute type | Beam | VAD | `--batch-size` |
 |---|---|---|---|---|---|
-| Apple Silicon GPU | `large-v3` | `float16` | 1 | on | 1 |
+| Apple Silicon GPU | `qwen3-asr-1.7b`, or `large-v3` (below) | `float16` | 1 | on | 1 |
 | NVIDIA GPU | `turbo` | `float16` on Turing and newer, `int8_float32` on Pascal | 5 | on | 1 |
 | Processor only | `turbo` | `int8`, on every core it may use | 5 | on | 1 |
 
@@ -57,29 +60,38 @@ for by name (`--device cuda`, `--device mlx`) and not there is an error. On an A
 Silicon Mac decoding is greedy: mlx-whisper has no beam search, so `--beam-size` can only
 be 1.
 
+On an Apple Silicon Mac `large-v3` runs instead of Qwen3-ASR for a language Qwen3-ASR has
+no times for, when the GPU's share of memory or the memory free at that moment is under
+10 GB, with `--serve` and with `--compute-type float32`. With no `-l`, `large-v3` first
+hears the language on the first stretch with speech, then makes way for Qwen3-ASR when it
+is one of its nine: the two are never in memory together. This adds a couple of seconds to
+the start.
+
 The aliases `turbo` and `large-v3` load the commit of the model that was measured; a repo
 named in full loads its newest.
 
-`--check` prints the machine, the settings and the reason for each, and loads nothing. It
+`--check` prints the machine, the settings and the reason for each, and loads nothing; on a
+Mac with no `-l` it names both models and the languages of each. It
 warns when the model may not fit in the memory there is, or when a processor may not keep
 up with the audio (an estimate: only two processors were measured).
 
 ## Qwen3-ASR on Apple Silicon
 
-`-m qwen3-asr-1.7b` transcribes with Qwen3-ASR 1.7B through
+The default on a Mac transcribes with Qwen3-ASR 1.7B through
 [mlx-qwen3-asr](https://github.com/moona3k/mlx-qwen3-asr), and takes the times from
-Qwen3-ForcedAligner: a segment ends with a sentence or before a pause. The first run
-downloads about 6.5 GB, both models at a fixed commit, and the process needs about 8.5 GB of
-memory (`large-v3`: about 5). On other devices it is refused.
+Qwen3-ForcedAligner: a segment ends with a sentence or before a pause. Both models are
+fixed at a commit, and the process needs about 8.5 GB of memory (`large-v3`: about 5).
+`-m qwen3-asr-1.7b` asks for it whatever the memory, with `--serve` too; `-m large-v3` asks
+for Whisper. On other devices it is refused.
 
 It hears the audio whole, pauses included: the VAD only drops what it writes where there is
 no speech. With `--no-vad` it can invent words on noise.
 
 It has times for German, English, Spanish, French, Italian, Portuguese, Russian, Chinese
-and Cantonese. Another language, given or detected, is refused: use a Whisper model there.
-It says nothing of how sure it is of a detected language, and it has no beam search. When
-it stops early on a piece, caught in a repetition, a warning says that some speech is
-missing.
+and Cantonese. Asked for by name, it refuses another language, given or detected: use a
+Whisper model there. When it detects the language itself (`-m` without `-l`) it says nothing
+of how sure it is, and it has no beam search. When it stops early on a piece, caught in a
+repetition, a warning says that some speech is missing.
 
 ## Long audio
 
@@ -116,14 +128,19 @@ refused.
 |---|---|---|
 | `hello` | `schema` (1), `version` | first of all |
 | `status` | `stage`: `waiting_for_lock` or `loading_model`; `waited_s` | a wait for `--lock`, again every 10 s; then the load |
-| `ready` | `device`, `device_name`, `compute_type`, `model` (`repo`, `revision`), `beam_size`, `vad`, `level`, `batch_size` | the model is loaded; the stream is read from here |
-| `language` | `language`, `probability` (null when given, or when the model says none, as Qwen), `detected` | once: at the start when given, else with the first segment |
+| `ready` | `device`, `device_name`, `compute_type`, `model` (`repo`, `revision`), `beam_size`, `vad`, `level`, `batch_size` | the model is loaded; the stream is read from here, or has been read up to its first speech (below) |
+| `language` | `language`, `probability` (null when given, or when the model says none, as `-m qwen3-asr-1.7b`), `detected` | once: at the start when given, else with the first segment |
 | `segment` | `index` (from 1), `start`, `end`, `text` | as soon as there is one |
 | `progress` | `done_s`, `total_s` (null when unknown) | after each stretch |
 | `warning` | `code` (`segment_discarded`, with `reason`; `audio_skipped`; `piece_cut_short`, with `reason` `repetition` or `length`), `message`, `at_s` | something was left out |
 | `heartbeat` | | every 2 s from the start |
 | `done` | `language`, `language_probability`, `audio_s`, `elapsed_s`, `realtime`, `segments`, `discarded` | last line of a success |
 | `error` | `code`, `message` | last line of a failure |
+
+On an Apple Silicon Mac with no `-l` and no `-m` the language decides the model, so the
+stream is read before the model is loaded: a stretch of about five minutes, more if it
+opens with no speech. `ready` comes after that and names the model that runs; heartbeats go
+on meanwhile. With `-l` nothing is read before `ready`.
 
 There is exactly one `done` or `error`, always the last line. `segments` is the number of
 `segment` lines written and `audio_s` the audio actually decoded: compare them with what
@@ -161,6 +178,7 @@ stderr and to the log file.
 - Every request gets exactly one reply, in order: `segments` (empty when no speech
   was heard) or `error`. A failed file does not stop the server.
 - `"language": null`, empty or absent means detect it for that file.
+- On an Apple Silicon Mac it runs `large-v3` unless `-m` says otherwise.
 - EOF on stdin ends it with status 0; SIGTERM and SIGINT end it at once.
 - `-m`, `--device`, `--compute-type`, `--batch-size`, `--beam-size`, `--vad/--no-vad`,
   `--level/--no-level`, `--model-dir`, `--lock` and `--log-dir` apply; AUDIO, `-o`, `-f`, `-l`,

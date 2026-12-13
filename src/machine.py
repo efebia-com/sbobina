@@ -7,6 +7,7 @@
 # here; what runs on them is planning.py's.
 
 import contextlib
+import ctypes
 import os
 import platform
 import sys
@@ -61,7 +62,7 @@ class Backend:
     gpu_name: str | None
     # Bytes a model can use: the NVIDIA card's memory, or what Metal recommends on a Mac.
     memory: int | None = None
-    # Bytes of the card's memory nothing else holds now.
+    # Bytes nothing else holds now: of the card's memory, or on a Mac of the whole memory.
     free_memory: int | None = None
     # Logical processors this process may run on, and the kind of processor they are.
     processors: int | None = None
@@ -176,6 +177,18 @@ def _apple_device() -> tuple[str, int]:
     return info["device_name"], info["max_recommended_working_set_size"]
 
 
+# Bytes macOS could give a process now: its percentage of free memory, the figure
+# `memory_pressure` prints, of all there is. None when the system does not say.
+def _apple_free_memory() -> int | None:
+    system = ctypes.CDLL(None)
+    percent, total = ctypes.c_uint32(), ctypes.c_uint64()
+    for name, value in ((b"kern.memorystatus_level", percent), (b"hw.memsize", total)):
+        size = ctypes.c_size_t(ctypes.sizeof(value))
+        if system.sysctlbyname(name, ctypes.byref(value), ctypes.byref(size), None, 0):
+            return None
+    return total.value * percent.value // 100
+
+
 # A device asked for by name and not there is an error: going on with another one would
 # let a transcription ten times slower pass for a normal one.
 def resolve(device: str = DEVICE_AUTO, compute_type: str = COMPUTE_AUTO) -> Backend:
@@ -184,6 +197,7 @@ def resolve(device: str = DEVICE_AUTO, compute_type: str = COMPUTE_AUTO) -> Back
         resolved_device = DEVICE_MLX
         supported = set(MLX_PREFERENCE)
         gpu_name, memory = _apple_device()
+        free_memory = _apple_free_memory()
     elif device == DEVICE_MLX:
         message = "no Apple Silicon GPU for MLX here (--device mlx)"
         raise DeviceUnavailableError(message)

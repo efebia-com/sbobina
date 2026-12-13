@@ -11,7 +11,8 @@ from machine import DEVICE_CPU, DEVICE_CUDA, DEVICE_MLX, Backend
 from planning import Options, plan
 
 
-_M4 = Backend(DEVICE_MLX, "float16", "Apple M4 Pro", memory=17_000_000_000)
+_M4 = Backend(DEVICE_MLX, "float16", "Apple M4 Pro", memory=17_000_000_000, free_memory=17_500_000_000)
+_QWEN = "qwen3-asr-1.7b"
 _PASCAL = Backend(
     DEVICE_CUDA, "int8_float32", "NVIDIA GeForce GTX 1050 Ti", memory=4_000_000_000, free_memory=3_900_000_000
 )
@@ -20,11 +21,7 @@ _LAPTOP = Backend(DEVICE_CPU, "int8", None, processors=12, architecture="x86_64"
 
 @pytest.mark.parametrize(
     ("backend", "model", "beam", "repo"),
-    [
-        (_M4, "large-v3", 1, MLX_MODELS["large-v3"]),
-        (_PASCAL, "turbo", 5, MODELS["turbo"]),
-        (_LAPTOP, "turbo", 5, MODELS["turbo"]),
-    ],
+    [(_PASCAL, "turbo", 5, MODELS["turbo"]), (_LAPTOP, "turbo", 5, MODELS["turbo"])],
 )
 def test_each_kind_of_machine_has_its_own_default_at_the_measured_commit(
     backend: Backend, model: str, beam: int, repo: str
@@ -35,6 +32,84 @@ def test_each_kind_of_machine_has_its_own_default_at_the_measured_commit(
     assert (chosen.beam_size, chosen.batch_size, chosen.vad, chosen.level) == (beam, 1, True, True)
     assert chosen.speed is not None
     assert chosen.warnings == ()
+
+
+@pytest.mark.parametrize("language", ["it", "en", "IT", "yue"])
+def test_an_apple_gpu_runs_qwen_for_a_language_it_has_times_for(language: str) -> None:
+    chosen = plan(_M4, Options(), language=language)
+
+    assert (chosen.model, chosen.revision, chosen.otherwise) == (_QWEN, QWEN_MODELS[_QWEN].revision, None)
+    assert (chosen.beam_size, chosen.batch_size, chosen.vad, chosen.level) == (1, 1, True, True)
+    assert chosen.speed is not None
+    assert chosen.warnings == ()
+
+
+# Japanese is a language Qwen knows and cannot time without more dependencies, Ukrainian one it
+# does not know.
+@pytest.mark.parametrize("language", ["ja", "uk"])
+def test_an_apple_gpu_runs_large_v3_for_a_language_qwen_has_no_times_for(language: str) -> None:
+    chosen = plan(_M4, Options(), language=language)
+
+    repo = MLX_MODELS["large-v3"]
+    assert (chosen.model, chosen.repo, chosen.revision, chosen.otherwise) == ("large-v3", repo, PINNED[repo], None)
+    assert f"no times for '{language}'" in dict(chosen.reasons)["model"]
+    assert chosen.speed is not None
+    assert chosen.warnings == ()
+
+
+def test_with_no_language_the_model_waits_for_it_and_large_v3_takes_the_others() -> None:
+    chosen = plan(_M4, Options())
+
+    assert chosen.model == _QWEN
+    assert chosen.otherwise is not None
+    repo = MLX_MODELS["large-v3"]
+    other = chosen.otherwise
+    assert (other.model, other.revision, other.otherwise) == ("large-v3", PINNED[repo], None)
+    assert chosen.speed != other.speed
+
+
+@pytest.mark.parametrize(
+    ("memory", "free_memory", "said"),
+    [
+        # An 8 GB Mac: Metal keeps it under what Qwen needs.
+        (5_500_000_000, 5_000_000_000, "Metal recommends 5.5 GB"),
+        # A larger one that is busy.
+        (17_000_000_000, 6_100_000_000, "only 6.1 GB are free"),
+    ],
+)
+@pytest.mark.parametrize("language", [None, "it"])
+def test_short_of_memory_an_apple_gpu_runs_large_v3_and_says_so(
+    memory: int, free_memory: int, said: str, language: str | None
+) -> None:
+    backend = Backend(DEVICE_MLX, "float16", "Apple M4", memory=memory, free_memory=free_memory)
+
+    chosen = plan(backend, Options(), language=language)
+
+    assert (chosen.model, chosen.otherwise) == ("large-v3", None)
+    assert said in dict(chosen.reasons)["model"]
+    (warning,) = chosen.warnings
+    assert said in warning
+    assert "large-v3 runs instead" in warning
+
+
+@pytest.mark.parametrize("model", ["large-v3", "turbo", _QWEN])
+def test_a_model_asked_for_runs_whatever_the_memory_and_the_language(model: str) -> None:
+    short = Backend(DEVICE_MLX, "float16", "Apple M4", memory=17_000_000_000, free_memory=1_000_000_000)
+
+    for chosen in (plan(_M4, Options(model=model)), plan(short, Options(model=model), language="uk")):
+        assert (chosen.model, chosen.otherwise) == (model, None)
+        assert dict(chosen.reasons)["model"] == "from the command line"
+        # A speed is shown for the two models measured as defaults, and for no other.
+        assert (chosen.speed is None) == (model == "turbo")
+
+
+# --serve loads before any request has said its language, and qwen3 was not measured in float32.
+def test_serve_and_float32_run_large_v3() -> None:
+    float32 = Backend(DEVICE_MLX, "float32", "Apple M4 Pro", memory=17_000_000_000, free_memory=17_500_000_000)
+
+    for chosen in (plan(_M4, Options(), serving=True), plan(float32, Options())):
+        assert (chosen.model, chosen.otherwise, chosen.warnings) == ("large-v3", None, ())
+    assert plan(_M4, Options(model=_QWEN), serving=True).model == _QWEN
 
 
 def test_what_the_command_line_says_wins_and_is_said_to_come_from_it() -> None:
@@ -74,14 +149,16 @@ def test_an_unknown_model_is_refused_before_anything_is_loaded() -> None:
 
 
 @pytest.mark.parametrize(
-    ("backend", "model"),
+    ("backend", "model", "asked"),
     [
-        (Backend(DEVICE_CUDA, "int8_float32", None, memory=4_000_000_000, free_memory=800_000_000), "turbo"),
-        (Backend(DEVICE_MLX, "float16", "Apple M1", memory=3_000_000_000), "large-v3"),
+        (Backend(DEVICE_CUDA, "int8_float32", None, memory=4_000_000_000, free_memory=800_000_000), "turbo", None),
+        (Backend(DEVICE_MLX, "float16", "Apple M1", memory=3_000_000_000), "large-v3", "large-v3"),
     ],
 )
-def test_a_model_that_does_not_fit_in_the_memory_there_is_said_before_loading(backend: Backend, model: str) -> None:
-    (warning,) = plan(backend, Options()).warnings
+def test_a_model_that_does_not_fit_in_the_memory_there_is_said_before_loading(
+    backend: Backend, model: str, asked: str | None
+) -> None:
+    (warning,) = plan(backend, Options(model=asked)).warnings
     assert model in warning
     assert "memory" in warning
 
@@ -127,3 +204,40 @@ def test_check_says_the_machine_the_plan_and_why_and_loads_nothing(monkeypatch: 
     assert "beam 1 · vad on · level on · batch 1" in said
     assert "beam from the command line" in said
     assert dict(plan(_PASCAL, Options()).reasons)["batch"] in said
+
+
+@pytest.mark.parametrize(
+    ("backend", "args", "said"),
+    [
+        (
+            _M4,
+            [],
+            [
+                f"{_QWEN} (Qwen/Qwen3-ASR-1.7B@7278e1e7) for de, en, es, fr, it, pt, ru, yue, zh",
+                f"or large-v3 ({MLX_MODELS['large-v3']}@{PINNED[MLX_MODELS['large-v3']][:8]}) for another language",
+                "large-v3 hears the language first",
+                "17.0 GB for models (17.5 GB free now)",
+            ],
+        ),
+        (_M4, ["-l", "it"], [f"plan {_QWEN} (Qwen/Qwen3-ASR-1.7B@7278e1e7) · float16", "it has times for 'it'"]),
+        (_M4, ["-l", "uk"], ["plan large-v3 (", "Qwen3-ASR has no times for 'uk'"]),
+        (
+            Backend(DEVICE_MLX, "float16", "Apple M4", memory=17_000_000_000, free_memory=6_100_000_000),
+            [],
+            ["note Qwen3-ASR needs 10 GB and only 6.1 GB are free now: large-v3 runs instead", "plan large-v3 ("],
+        ),
+    ],
+)
+def test_check_says_on_a_mac_which_model_would_run_for_which_language(
+    monkeypatch: pytest.MonkeyPatch, backend: Backend, args: list[str], said: list[str]
+) -> None:
+    monkeypatch.setattr(main_module, "setup_logging", lambda _log_dir: None)
+    monkeypatch.setattr(machine, "resolve", lambda _device, _compute_type: backend)
+    monkeypatch.setattr(console, "console", Console(stderr=True, width=400))
+
+    result = CliRunner().invoke(main_module.main, ["--check", *args])
+
+    assert result.exit_code == 0, result.stderr
+    shown = " ".join(result.stderr.split())
+    for part in said:
+        assert part in shown

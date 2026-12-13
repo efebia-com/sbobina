@@ -10,6 +10,7 @@ from machine import DEVICE_CPU, DEVICE_CUDA, DEVICE_MLX, MLX_PREFERENCE, choose_
 TURING = {"float32", "float16", "int8", "int8_float16", "int8_float32"}
 PASCAL = {"float32", "int8", "int8_float32"}
 CPU = {"float32", "int8", "int8_float32"}
+_MAC_MEMORY = 25_769_803_776
 
 
 def test_a_card_that_supports_float16_gets_float16() -> None:
@@ -78,9 +79,33 @@ class _FakePascalCtranslate2:
 def test_auto_picks_the_apple_gpu_when_there_is_one(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(machine, "_apple_gpu", lambda: True)
     monkeypatch.setattr(machine, "_apple_device", lambda: ("Apple M4 Pro", 17_000_000_000))
+    monkeypatch.setattr(machine, "_apple_free_memory", lambda: 9_000_000_000)
     resolved = machine.resolve()
     assert (resolved.device, resolved.compute_type, resolved.gpu_name) == (DEVICE_MLX, "float16", "Apple M4 Pro")
-    assert (resolved.memory, resolved.free_memory) == (17_000_000_000, None)
+    assert (resolved.memory, resolved.free_memory) == (17_000_000_000, 9_000_000_000)
+
+
+# The C library of a Mac, answering the two questions about its memory or refusing them.
+class _System:
+    def __init__(self, *, answers: bool) -> None:
+        self.answers = answers
+
+    def sysctlbyname(self, name: bytes, value: ctypes.c_void_p, _size: object, _new: None, _length: int) -> int:
+        told = {b"kern.memorystatus_level": (ctypes.c_uint32, 69), b"hw.memsize": (ctypes.c_uint64, _MAC_MEMORY)}
+        width, number = told[name]
+        ctypes.cast(value, ctypes.POINTER(width)).contents.value = number
+        return 0 if self.answers else -1
+
+
+@pytest.mark.parametrize(("answers", "free"), [(True, _MAC_MEMORY * 69 // 100), (False, None)])
+def test_the_free_memory_of_a_mac_is_its_free_percentage_of_all_of_it(
+    monkeypatch: pytest.MonkeyPatch, *, answers: bool, free: int | None
+) -> None:
+    monkeypatch.setattr(machine, "_apple_gpu", lambda: True)
+    monkeypatch.setattr(machine, "_apple_device", lambda: ("Apple M4 Pro", 17_000_000_000))
+    monkeypatch.setattr(ctypes, "CDLL", lambda _name: _System(answers=answers))
+
+    assert machine.resolve().free_memory == free
 
 
 # A device asked for by name is used or the run stops: a transcription ten times slower must

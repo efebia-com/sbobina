@@ -6,7 +6,7 @@ These measurements use public test audio and the same gain, chunking, language h
 
 | Machine | Model | Precision | Beam | VAD | Windows at a time | Speed |
 |---|---|---|---:|---|---:|---|
-| Apple Silicon GPU | large-v3 | float16 | 1 | on | 1 | 17 to 19x real time on an M4 Pro |
+| Apple Silicon GPU | Qwen3-ASR 1.7B, or large-v3 [where it cannot run](#where-large-v3-runs-on-apple-silicon) | float16 | 1 | on | 1 | 14 to 16x real time on an M4 Pro; large-v3 17 to 19x |
 | NVIDIA GPU | large-v3-turbo | int8_float32 where there is no float16 | 5 | on | 1 | 4.4x or more on a GTX 1050 Ti with 4 GB |
 | Processor only | large-v3-turbo | int8 | 5 | on | 1 | estimated, see [On a processor](#on-a-processor) |
 
@@ -14,19 +14,45 @@ The command line wins over each value on its own. `sbobina --check` says which v
 
 ### How a default is chosen
 
-1. A setting is eligible if it fits in memory, holds real time on an hour of audio where that was measured, transcribes any language Whisper does and adds no words on silence or noise after the speech.
+1. A setting is eligible if it fits in memory, holds real time on an hour of audio where that was measured, transcribes any language Whisper does and writes nothing on silence or noise after the speech, beyond a single word starting within half a second of the end of the last one.
 2. Among the eligible, the fastest is the default unless a slower one wins: better on the sentences or on the hour with a 95% paired interval that excludes zero, and not worse in that way on the other.
 3. When the hour contradicts a result on the sentences (its error rate, at two decimals, favours the other), the sentences do not decide: the setting that loses fewer words in holes on the hour wins.
+
+A default may name a second model that takes over where the first cannot run: a language it has no times for, or a machine without the memory for it. Rule 1 then asks the pair for every language and for a fit in memory. Accuracy and holes are compared on the first, where it runs.
 
 Words lost in holes are reference words in a run of eight or more with nothing aligned to them, summed over the Italian and the English hour. Shorter runs are ordinary recognition errors. A missing passage of eight words is something the reader of a long transcript cannot repair.
 
 What this gives:
 
-- Apple Silicon: large-v3 replaces turbo. It is better on the sentences and the hour is a tie (3.82 both). Qwen3-ASR with VAD wins on the hour and is not worse on the sentences, but it has times for nine languages only, so it cannot be the default for any audio. It is a choice (`-m qwen3-asr-1.7b`).
+- Apple Silicon: large-v3 is better than turbo on the sentences and the hour is a tie (3.82 both). Qwen3-ASR with VAD beats large-v3 on the hour and is not worse on the sentences, so it is the default. It has times for nine languages only and needs twice the memory, so large-v3 takes over for the rest.
 - NVIDIA: eight windows at a time beat one on the sentences, and the hour says the opposite: 140 words lost in holes against 42. large-v3 beat turbo on the sentences, and the hour says the opposite: 77 against 42. Turbo with one window at a time also loses the fewest words when holes start at five, ten or fifteen words.
 - Processor only: large-v3 was not better with an interval excluding zero on 200 sentences, and it is slower.
 
-The rule was written after these measurements, to make the choice repeatable. A new candidate is judged by it.
+The rule was written after these measurements, to make the choice repeatable. A new candidate is judged by it. The allowance in rule 1 for one word at the end of the speech was added after them too: Qwen3-ASR with VAD wrote "The." at 1800.0 s, 0.4 s after the last word, in one of its six 120-second tails, and large-v3 wrote nothing in any. Read as "not a single word", the rule would leave Qwen3-ASR out.
+
+### Where large-v3 runs on Apple Silicon
+
+With no `-m`, an Apple Silicon GPU runs large-v3 instead of Qwen3-ASR:
+
+- for a language Qwen3-ASR has no times for. A language given with `-l` settles the model at once. With no `-l`, large-v3 hears the language on the first stretch of audio with speech: for one of the nine it is let go and Qwen3-ASR is loaded, so the two are never in memory together, and for another it goes on with the transcript. Qwen3-ASR is not asked to hear it: it knows fewer languages than Whisper, and one it does not know could be named as another.
+- when the memory Metal recommends for a process, or the memory free at that moment, is under 10 GB. The measured peak of Qwen3-ASR with its aligner is 8.16 GB.
+- for `--serve`, which loads before any request says its language. On the short sentences Qwen3-ASR was not significantly better.
+- for `--compute-type float32`, in which Qwen3-ASR was not measured.
+
+The measures behind the choice, on an M4 Pro, fp16 with VAD:
+
+| | large-v3 | Qwen3-ASR 1.7B | Difference in points (95% CI) |
+|---|---:|---:|---|
+| 696 sentences, macro WER (%) | 3.30 | 3.00 | -0.30 [-0.61, +0.01] |
+| An hour of Italian and one of English, macro WER (%) | 3.82 | 2.88 | -0.94 [-1.58, -0.41] |
+| Words lost in holes on those hours | 42 | 0 | |
+| 100 + 100 sentences joined, macro WER (%) | 4.08 | 2.75 | -1.32 [-2.63, -0.36] |
+| The same 20 dB quieter | 3.81 | 3.15 | -0.66 [-1.23, -0.09] |
+| Words after the speech, six 120-second tails | 0 | 1 | |
+| Speed on the hour | 18x | 14 to 16x | |
+| Peak memory (GB) | 4.05 | 8.16 | |
+
+Run as the default, with no `-l`, the two hours gave the same segments, text and times, as with Qwen3-ASR asked for by name, at 14.6 and 15.4 times real time. Hearing the language first makes the model ready about 2 s later: on a 19 s clip, 3.4 to 4.1 s from the start of the command against 1.9 s with `-l it`, with the models already read once from disk. Peak memory stays at 8.16 GB. A Ukrainian and a Japanese recording, six FLEURS test sentences each, were heard as such and went to large-v3.
 
 ## Short utterances
 
@@ -87,7 +113,7 @@ Thirty minutes of speech followed by 30, 60 or 120 seconds of digital silence, o
 
 With VAD on, large-v3 on MLX added no words to any of them, and large-v3-turbo on CTranslate2 none to the 120-second tails of silence and of noise at -40 dBFS, with one window at a time and with eight.
 
-With VAD off the model writes a phrase in about every 30-second window of the tail, such as "Grazie a tutti." or "Thank you.". Qwen3-ASR without VAD added 9 to 13 words to 120 seconds of noise and none to digital silence. With VAD it added one word, at the boundary of one of the six 120-second tails. This is why VAD is on everywhere.
+With VAD off the model writes a phrase in about every 30-second window of the tail, such as "Grazie a tutti." or "Thank you.". Qwen3-ASR without VAD added 9 to 13 words to 120 seconds of noise and none to digital silence. With VAD it added one word, "The." at 1800.0 s, 0.4 s after the last word, in one of the six 120-second tails. This is why VAD is on everywhere.
 
 ## Short acknowledgements
 

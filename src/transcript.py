@@ -58,7 +58,13 @@ def run(command: Command) -> None:
         if command.lock_file:
             lock.take(command.lock_file, console.waiting_for_lock)
         resolved = machine.resolve(command.device, command.compute_type)
-        chosen = planning.plan(resolved, command.options, device=command.device, compute_type=command.compute_type)
+        chosen = planning.plan(
+            resolved,
+            command.options,
+            language=command.language,
+            device=command.device,
+            compute_type=command.compute_type,
+        )
     except SbobinaError as exc:
         console.fail(str(exc))
 
@@ -75,7 +81,8 @@ def run(command: Command) -> None:
     console.warn_if_overwriting(destination)
     try:
         events = session.run(command.options, resolved, audio, command.language)
-        result = console.run(events, command.duration_s)
+        # A model chosen by the language heard is not yet the one the first line named.
+        result = console.run(events, command.duration_s, name_model=chosen.otherwise is not None)
     except Exception as exc:  # noqa: BLE001
         # Best-effort boundary facing the world: a non-existent model, a file
         # ffmpeg cannot open, exhausted VRAM all land here. The traceback is

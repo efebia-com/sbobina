@@ -21,12 +21,12 @@ import output
 import program
 import serve as serve_module
 import transcript
-from config import APPLE_GPU, MODELS, NVIDIA_GPU, PROCESSOR, QWEN_MODELS, Settings
+from config import APPLE_GPU, APPLE_GPU_WHISPER, MODELS, NVIDIA_GPU, PROCESSOR, QWEN_MODELS, Settings
 from errors import reason
 from log import LOG_FILE, setup_logging
 
 
-_HELP = """Transcribe an audio or video file with Whisper.
+_HELP = """Transcribe an audio or video file with Whisper or Qwen3-ASR.
 
 Examples:
     sbobina meeting.m4a
@@ -126,7 +126,8 @@ def _run_program(job: program.Job, log_dir: Path) -> None:
     "--model",
     default=None,
     help=f"Alias ({', '.join(MODELS)}; on Apple Silicon also {', '.join(QWEN_MODELS)}) or a Hugging Face repo. "
-    f"Default: {APPLE_GPU.model} on Apple Silicon, {NVIDIA_GPU.model} on NVIDIA and {PROCESSOR.model} on a processor.",
+    f"Default: {APPLE_GPU.model} on Apple Silicon ({APPLE_GPU_WHISPER.model} where it cannot run), "
+    f"{NVIDIA_GPU.model} on NVIDIA and {PROCESSOR.model} on a processor.",
 )
 @click.option(
     "--device",

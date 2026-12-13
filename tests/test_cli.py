@@ -172,7 +172,7 @@ import models
 machine.resolve = lambda device, compute_type: machine.Backend(device="cpu", compute_type="int8", gpu_name=None)
 heard = type("Heard", (), {"language": "it", "language_probability": 0.99})()
 spoken = type("Spoken", (), {"start": 0.0, "end": 1.0, "text": "ciao"})()
-models.load = lambda options, resolved: models.Engine(
+models.load = lambda options, resolved, **request: models.Engine(
     repo="fake/whisper", revision=None, beam_size=5, batch_size=1, vad=True, level=True,
     decode=lambda audio, language: ([spoken], heard),
 )
@@ -255,7 +255,7 @@ def test_audio_on_stdin_is_transcribed_to_stdout(monkeypatch: pytest.MonkeyPatch
     )
     monkeypatch.setattr(main_module, "setup_logging", lambda _log_dir: None)
     monkeypatch.setattr(machine, "resolve", lambda _device, _compute_type: _BACKEND)
-    monkeypatch.setattr(models, "load", lambda _options, _resolved: engine)
+    monkeypatch.setattr(models, "load", lambda _options, _resolved, **_request: engine)
     monkeypatch.chdir(tmp_path)
 
     result = CliRunner().invoke(main_module.main, ["-", "-f", "json"], input=wav_bytes(tone(1)))

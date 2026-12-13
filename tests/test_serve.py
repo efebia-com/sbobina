@@ -153,7 +153,8 @@ def serve_cli(monkeypatch: pytest.MonkeyPatch) -> ServeCli:
     languages: list[str | None] = []
     loads: list[Options] = []
 
-    def fake_load(options: Options, _resolved: Backend) -> Engine:
+    def fake_load(options: Options, _resolved: Backend, *, serving: bool) -> Engine:
+        assert serving
         loads.append(options)
         decode = _decode_by_length(languages)
         return Engine(
@@ -226,7 +227,7 @@ def test_with_no_requests_at_all_the_server_says_ready_and_exits_zero(serve_cli:
 def test_a_model_that_cannot_load_is_a_single_not_ready_line_and_exit_one(
     serve_cli: ServeCli, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def no_vram(_options: Options, _resolved: Backend) -> Never:
+    def no_vram(_options: Options, _resolved: Backend, **_request: object) -> Never:
         message = "CUDA failed with error out of memory"
         raise RuntimeError(message)
 
@@ -307,7 +308,7 @@ def decode(audio, language):
 
 main.setup_logging = lambda log_dir: None
 machine.resolve = lambda device, compute_type: machine.Backend(device="cpu", compute_type="int8", gpu_name=None)
-models.load = lambda options, resolved: models.Engine(
+models.load = lambda options, resolved, **request: models.Engine(
     repo="fake/whisper", revision=None, beam_size=5, batch_size=1, vad=True, level=True, decode=decode
 )
 main.main(["--serve"])

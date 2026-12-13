@@ -19,6 +19,7 @@ from rich.table import Table
 import machine
 import planning
 import session
+from config import QWEN_LANGUAGES
 from segments import Segment
 
 
@@ -56,7 +57,10 @@ def describe(resolved: machine.Backend, plan: planning.Plan) -> None:
     for warning in plan.warnings:
         note(warning)
     where = resolved.gpu_name or resolved.device.upper()
-    console.print(f"[dim]backend[/] {escape(where)} · {resolved.compute_type} · {escape(plan.model)}")
+    model = plan.model
+    if plan.otherwise:
+        model = f"{model} or {plan.otherwise.model}, by the language heard"
+    console.print(f"[dim]backend[/] {escape(where)} · {resolved.compute_type} · {escape(model)}")
 
 
 def _gigabytes(size: int) -> str:
@@ -69,9 +73,16 @@ def _found(resolved: machine.Backend) -> str:
         return f"processor · {count} usable logical processors"
     parts = [resolved.gpu_name or resolved.device.upper()]
     if resolved.memory:
-        free = "" if resolved.free_memory is None else f" ({_gigabytes(resolved.free_memory)} free)"
+        # On a Mac the free memory is the whole system's, and can exceed the GPU's share.
+        now = "free now" if resolved.device == machine.DEVICE_MLX else "free"
+        free = "" if resolved.free_memory is None else f" ({_gigabytes(resolved.free_memory)} {now})"
         parts.append(f"{_gigabytes(resolved.memory)} for models{free}")
     return " · ".join(parts)
+
+
+def _model(plan: planning.Plan) -> str:
+    where = plan.repo if plan.revision is None else f"{plan.repo}@{plan.revision[:8]}"
+    return f"{plan.model} ({where})"
 
 
 # `--check`: the machine, what a run would use and the reason for each choice. What may go
@@ -79,11 +90,14 @@ def _found(resolved: machine.Backend) -> str:
 def check(resolved: machine.Backend, plan: planning.Plan) -> None:
     for warning in plan.warnings:
         note(warning)
-    where = plan.repo if plan.revision is None else f"{plan.repo}@{plan.revision[:8]}"
+    model, speed = _model(plan), plan.speed or "not measured for this model"
+    if plan.otherwise:
+        covered = ", ".join(QWEN_LANGUAGES)
+        model = f"{model} for {covered}, or {_model(plan.otherwise)} for another language, as heard"
+        speed = f"{plan.model}: {speed}; {plan.otherwise.model}: {plan.otherwise.speed}"
     switches = f"vad {'on' if plan.vad else 'off'} · level {'on' if plan.level else 'off'}"
-    used = f"{plan.model} ({where}) · {resolved.compute_type} · beam {plan.beam_size} · {switches} · batch "
-    rows = [("machine", _found(resolved)), ("plan", f"{used}{plan.batch_size}")]
-    rows.append(("speed", plan.speed or "not measured for this model"))
+    used = f"{model} · {resolved.compute_type} · beam {plan.beam_size} · {switches} · batch {plan.batch_size}"
+    rows = [("machine", _found(resolved)), ("plan", used), ("speed", speed)]
     table = Table.grid(padding=(0, 2))
     table.add_column(style="dim", no_wrap=True)
     table.add_column(overflow="fold")
@@ -132,8 +146,9 @@ def _show_language(progress: Progress, task: TaskID, event: session.Language) ->
         )
 
 
-# Draw a run's events as a progress bar, and gather what it said.
-def run(events: Iterator[session.Event], duration_s: float | None) -> RunResult:
+# Draw a run's events as a progress bar, and gather what it said. `name_model` says which
+# model was loaded, for a run that could not say it beforehand.
+def run(events: Iterator[session.Event], duration_s: float | None, *, name_model: bool = False) -> RunResult:
     columns = (
         TextColumn("[progress.description]{task.description}"),
         BarColumn(),
@@ -153,6 +168,8 @@ def run(events: Iterator[session.Event], duration_s: float | None) -> RunResult:
         task = progress.add_task("loading model", total=None)
         for event in events:
             match event:
+                case session.Loaded(engine=engine) if name_model:
+                    progress.console.print(f"[dim]model[/] {escape(engine.repo)}")
                 case session.Opened(total_s=total_s):
                     progress.update(task, total=total_s or duration_s, description="transcribing")
                 case session.Language():

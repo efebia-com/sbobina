@@ -1,6 +1,6 @@
 import os
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 
@@ -53,20 +53,50 @@ class Default:
 
 _WHY_VAD = "without it the model invents a phrase every 30 s of silence or noise at the end (measured)"
 
-# large-v3 against turbo, both fp16 with VAD: turbo is 0.36 points of macro WER worse on 696
-# sentences (95% CI 0.11 to 0.62) and the same on an hour.
-APPLE_GPU = Default(
+# What an Apple Silicon GPU runs where Qwen3-ASR cannot be its default (planning.py): large-v3,
+# which against turbo, both fp16 with VAD, is 0.36 points of macro WER better on 696 sentences
+# (95% CI 0.11 to 0.62) and the same on an hour.
+APPLE_GPU_WHISPER = Default(
     model="large-v3",
-    # mlx-whisper has no beam search and decodes one window at a time.
+    # There is no beam search on MLX, and a window is decoded at a time.
     beam_size=1,
     batch_size=1,
     vad=True,
     why_model="turbo had 0.36 points more WER on 696 sentences and the same on an hour (measured)",
-    why_beam="mlx-whisper has no beam search",
+    why_beam="there is no beam search on an Apple Silicon GPU",
     why_vad=_WHY_VAD,
-    why_batch="mlx-whisper decodes one window at a time",
+    why_batch="one window at a time on an Apple Silicon GPU",
     speed="17 to 19x real time on an M4 Pro (measured); not measured on other chips",
 )
+
+# Qwen3-ASR against large-v3, both with VAD: 0.94 points of macro WER better on an hour (95%
+# CI 0.41 to 1.58) with no words lost in holes against 42, and 0.30 better on 696 sentences
+# (CI -0.01 to 0.61).
+APPLE_GPU = replace(
+    APPLE_GPU_WHISPER,
+    model="qwen3-asr-1.7b",
+    why_model="0.94 points less WER than large-v3 on an hour and no words lost in holes (measured)",
+    speed="14 to 16x real time on an M4 Pro (measured); not measured on other chips",
+)
+
+# The languages Qwen3-ASR has times for with no other dependency (Japanese and Korean would
+# need two more), by the code sbobina uses and the name Qwen takes.
+QWEN_LANGUAGES = {
+    "de": "German",
+    "en": "English",
+    "es": "Spanish",
+    "fr": "French",
+    "it": "Italian",
+    "pt": "Portuguese",
+    "ru": "Russian",
+    "yue": "Cantonese",
+    "zh": "Chinese",
+}
+
+# What a Mac needs for Qwen3-ASR to be its default, in bytes, both of the memory Metal
+# recommends a process keep to and of the memory free when the model is chosen: the measured
+# peak of 8.2 GB with its aligner, and room for the rest.
+QWEN_MEMORY = 10_000_000_000
 
 # turbo int8 beam 5, one window at a time. Words lost on two hours of audio in holes of 8 or
 # more: 42, against 140 for the same with 8 windows at a time and 77 for large-v3 beam 1.

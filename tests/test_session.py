@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 import engine_ctranslate2
+import engine_mlx
 import engine_qwen
 import models
 import session
@@ -17,11 +18,14 @@ from machine import DEVICE_CPU, DEVICE_CUDA, DEVICE_MLX, Backend
 from models import Engine, check_language, load
 from planning import Options, resolve_batch_size, resolve_beam_size, resolve_model
 from segments import CutShort, Segment, fault
-from session import Advanced, Decoded, Discarded, Event, Finished, Language, Skipped
-from tests.sounds import silence, tone
+from session import Advanced, Decoded, Discarded, Event, Finished, Language, Loaded, Opened, Skipped
+from tests.sounds import silence, tone, write_wav
 
 
 _CPU = Backend(device=DEVICE_CPU, compute_type="int8", gpu_name=None)
+_M4 = Backend(DEVICE_MLX, "float16", "Apple M4 Pro", memory=17_000_000_000, free_memory=17_500_000_000)
+_QWEN_REPO = QWEN_MODELS["qwen3-asr-1.7b"].repo
+_LARGE_REPO = MLX_MODELS["large-v3"]
 
 
 # Typed loosely on purpose: a model can hand back values of no sense.
@@ -433,3 +437,144 @@ def test_a_model_that_cannot_be_loaded_says_so_with_its_cause(
     with pytest.raises(ModelUnavailableError, match=cause) as raised:
         load(Options(), _CPU)
     assert code_of(raised.value) == code
+
+
+# Both models of an Apple Silicon GPU made up, and what was asked of them in turn. large-v3
+# hears `languages` in the stretches handed to it one after the other, None for no speech.
+def _fake_apple(monkeypatch: pytest.MonkeyPatch, *languages: str | None) -> list[str]:
+    calls: list[str] = []
+    heard = iter(languages)
+
+    def decoding(model: str) -> Callable[[np.ndarray, str | None], tuple[list[_Raw], _Info]]:
+        def decode(_audio: np.ndarray, language: str | None) -> tuple[list[_Raw], _Info]:
+            calls.append(f"{model} decodes {language}")
+            # An engine told the language does not say how sure it is of it.
+            return [_Raw(0.0, 1.0, "hello")], _Info(language or "en", None)
+
+        return decode
+
+    def hear(_path: str, _audio: np.ndarray, **_settings: object) -> _Info | None:
+        calls.append("large-v3 hears")
+        language = next(heard)
+        return None if language is None else _Info(language, 0.9)
+
+    def load_whisper(_path: str, **_settings: object) -> Callable[..., object]:
+        calls.append("load large-v3")
+        return decoding("large-v3")
+
+    def load_qwen(_path: str, _aligner_path: str, **_settings: object) -> Callable[..., object]:
+        calls.append("load qwen")
+        return decoding("qwen")
+
+    monkeypatch.setattr(engine_mlx, "fetch", lambda repo, _revision, _model_dir: repo)
+    monkeypatch.setattr(engine_mlx, "hear", hear)
+    monkeypatch.setattr(engine_mlx, "load", load_whisper)
+    monkeypatch.setattr(engine_mlx, "release", lambda: calls.append("release large-v3"))
+    monkeypatch.setattr(engine_qwen, "fetch", lambda checkpoint, _model_dir: checkpoint.repo)
+    monkeypatch.setattr(engine_qwen, "load", load_qwen)
+    return calls
+
+
+def _run(
+    audio: np.ndarray, tmp_path: Path, language: str | None = None, backend: Backend = _M4
+) -> tuple[str, list[Event]]:
+    events = list(session.run(Options(), backend, write_wav(tmp_path / "a.wav", audio), language))
+    loaded = events[0] if isinstance(events[0], Loaded) else events[1]
+    assert isinstance(loaded, Loaded)
+    return loaded.engine.repo, events
+
+
+@pytest.mark.parametrize("language", ["it", "en"])
+def test_a_language_qwen_has_times_for_is_heard_and_then_qwen_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, language: str
+) -> None:
+    calls = _fake_apple(monkeypatch, language)
+
+    repo, events = _run(tone(3), tmp_path)
+
+    assert repo == _QWEN_REPO
+    # large-v3 is let go before the other model is loaded: never two of them at once.
+    assert calls == ["large-v3 hears", "release large-v3", "load qwen", f"qwen decodes {language}"]
+    _loaded, opened, said, decoded, done, finished = events
+    assert isinstance(opened, Opened)
+    assert said == Language(language, 0.9, detected=True)
+    assert isinstance(decoded, Decoded)
+    assert done == Advanced(3.0)
+    assert isinstance(finished, Finished)
+    assert (finished.language, finished.language_probability, finished.audio_s) == (language, 0.9, 3.0)
+
+
+@pytest.mark.parametrize("language", ["uk", "ja"])
+def test_a_language_qwen_has_no_times_for_is_left_to_large_v3(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, language: str
+) -> None:
+    calls = _fake_apple(monkeypatch, language)
+
+    repo, events = _run(tone(3), tmp_path)
+
+    assert repo == _LARGE_REPO
+    # The model that heard it is the one that runs: nothing is let go.
+    assert calls == ["large-v3 hears", "load large-v3", f"large-v3 decodes {language}"]
+    assert Language(language, 0.9, detected=True) in events
+
+
+@pytest.mark.parametrize(("language", "model", "repo"), [("it", "qwen", _QWEN_REPO), ("uk", "large-v3", _LARGE_REPO)])
+def test_a_given_language_settles_the_model_at_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, language: str, model: str, repo: str
+) -> None:
+    calls = _fake_apple(monkeypatch)
+
+    loaded, events = _run(tone(3), tmp_path, language)
+
+    assert loaded == repo
+    assert calls == [f"load {model}", f"{model} decodes {language}"]
+    assert Language(language, None, detected=False) in events
+
+
+def test_short_of_memory_large_v3_runs_and_hears_as_it_goes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    calls = _fake_apple(monkeypatch)
+    busy = Backend(DEVICE_MLX, "float16", "Apple M4", memory=17_000_000_000, free_memory=6_000_000_000)
+
+    repo, _events = _run(tone(3), tmp_path, backend=busy)
+
+    assert repo == _LARGE_REPO
+    assert calls == ["load large-v3", "large-v3 decodes None"]
+
+
+# A recording that opens with noise or silence: the language is that of the first speech, the
+# stretches before it are counted as done once the model is loaded, and no model is handed them.
+@pytest.mark.parametrize(("opening", "heard"), [(tone(300), (None, "it")), (silence(300), ("it",))])
+def test_the_language_is_heard_on_the_first_stretch_with_speech(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, opening: np.ndarray, heard: tuple[str | None, ...]
+) -> None:
+    calls = _fake_apple(monkeypatch, *heard)
+
+    repo, events = _run(np.concatenate([opening, tone(300)]), tmp_path)
+
+    assert repo == _QWEN_REPO
+    assert calls[-3:] == ["release large-v3", "load qwen", "qwen decodes it"]
+    assert calls[:-3] == ["large-v3 hears"] * len(heard)
+    loaded, opened, skipped, said, decoded, done, finished = events
+    assert isinstance(loaded, Loaded)
+    assert isinstance(opened, Opened)
+    assert isinstance(skipped, Advanced)
+    assert said == Language("it", 0.9, detected=True)
+    assert isinstance(decoded, Decoded)
+    assert decoded.segment.start == skipped.done_s
+    assert done == Advanced(600.0)
+    assert isinstance(finished, Finished)
+    assert finished.audio_s == len(opening) / RATE + 300
+
+
+def test_an_audio_with_no_speech_at_all_is_done_with_no_language(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls = _fake_apple(monkeypatch, None)
+
+    _repo, events = _run(tone(3), tmp_path)
+
+    assert calls == ["large-v3 hears", "load qwen"]
+    assert [type(event) for event in events] == [Loaded, Opened, Advanced, Finished]
+    finished = events[-1]
+    assert isinstance(finished, Finished)
+    assert (finished.language, finished.segments) == (None, 0)

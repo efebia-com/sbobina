@@ -5,6 +5,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
+
 import engine_ctranslate2
 import engine_mlx
 import engine_qwen
@@ -14,7 +16,7 @@ from config import QWEN_ALIGNER, QWEN_MODELS, Checkpoint
 from errors import ModelUnavailableError, reason
 from log import log
 from planning import Options
-from segments import Decode
+from segments import Decode, Heard
 
 
 # A model already loaded, transcribing as much audio as it is handed. The other fields are
@@ -58,9 +60,30 @@ def _load_qwen(checkpoint: Checkpoint, model_dir: Path | None, *, compute_type: 
     return path, engine_qwen.load(path, aligner_path, compute_type=compute_type, vad=vad)
 
 
-# Load what the plan for *options* says, on the device *resolved* chose.
-def load(options: Options, resolved: machine.Backend) -> Engine:
-    chosen = planning.plan(resolved, options)
+# What `listener`, the plan of the model that takes over (planning.py, `otherwise`), hears of
+# the language of `samples`; None when there is no speech to hear. Its model is let go when it
+# is not the one that will run.
+def hear_language(
+    options: Options, resolved: machine.Backend, listener: planning.Plan, samples: np.ndarray
+) -> Heard | None:
+    try:
+        path, _revision = _snapshot(listener, options.model_dir, engine_mlx.fetch)
+        heard = engine_mlx.hear(path, samples, compute_type=resolved.compute_type, vad=listener.vad)
+    except Exception as exc:
+        raise ModelUnavailableError(reason(exc)) from exc
+    if heard is None:
+        return None
+    runs = planning.plan(resolved, options, language=heard.language).model
+    log.info("language heard", language=heard.language, probability=heard.language_probability, model=runs)
+    if runs != listener.model:
+        engine_mlx.release()
+    return heard
+
+
+# Load what the plan for *options* says, on the device *resolved* chose, for the `language`
+# given or heard; `serving` is --serve.
+def load(options: Options, resolved: machine.Backend, *, language: str | None = None, serving: bool = False) -> Engine:
+    chosen = planning.plan(resolved, options, language=language, serving=serving)
     vad, beam_size, batch_size = chosen.vad, chosen.beam_size, chosen.batch_size
     for warning in chosen.warnings:
         log.warning("plan", warning=warning)

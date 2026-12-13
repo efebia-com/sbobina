@@ -15,7 +15,8 @@ from typing import IO, Any
 import pytest
 
 import lock
-from config import MODELS
+from config import MODELS, QWEN_MODELS
+from program import HEARTBEAT_S
 from tests.processes import python
 from tests.sounds import matroska_bytes, silence, tone, write_wav
 
@@ -29,6 +30,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import engine_ctranslate2
+import engine_mlx
+import engine_qwen
 import machine
 import main
 from segments import CutShort
@@ -67,6 +70,9 @@ def fetch(repo, revision, model_dir):
 
 
 def resolve(device, compute_type):
+    if behaviour == "apple":
+        memory = 17_000_000_000
+        return machine.Backend("mlx", "float16", "Apple M4 Pro", memory=memory, free_memory=memory)
     if device == "cuda":
         raise machine.DeviceUnavailableError("no CUDA GPU detected (--device cuda)")
     supported = {"int8"}
@@ -76,6 +82,11 @@ def resolve(device, compute_type):
 
 engine_ctranslate2.fetch = fetch
 engine_ctranslate2.load = lambda path, **settings: decode
+engine_mlx.fetch = fetch
+engine_mlx.hear = lambda path, audio, **settings: heard
+engine_mlx.release = lambda: None
+engine_qwen.fetch = lambda checkpoint, model_dir: "/nowhere/snapshots/abc123"
+engine_qwen.load = lambda path, aligner_path, **settings: decode
 machine.resolve = resolve
 main.main(sys.argv[3:])
 """
@@ -123,6 +134,12 @@ class _Program:
 
         assert self.process.stdin is not None
         threading.Thread(target=write, args=(self.process.stdin,), daemon=True).start()
+
+    # A part of the audio, the pipe left open for the rest.
+    def feed(self, audio: bytes) -> None:
+        assert self.process.stdin is not None
+        self.process.stdin.write(audio)
+        self.process.stdin.flush()
 
     def line(self) -> dict[str, Any]:
         return json.loads(self.lines.get(timeout=_PATIENCE))
@@ -339,6 +356,32 @@ def test_the_heartbeat_goes_on_while_the_model_is_busy(start: Start) -> None:
     program.until("heartbeat")
     program.until("heartbeat")
     assert time.monotonic() - since < _GONE_DEADLINE
+
+
+# On a Mac with no -l the model waits for the language, so the stream is read before `ready`.
+# A source that stops half way, as a slow one does, must not make the client hear nothing.
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX pipes")
+def test_the_heartbeat_goes_on_before_ready_while_a_slow_stream_is_read(start: Start) -> None:
+    audio = matroska_bytes(tone(3))
+    program = start(["-", "-f", "jsonl"], "apple")
+    program.feed(audio[: len(audio) // 2])
+
+    seen = [program.line()]
+    last, gaps = time.monotonic(), []
+    stalled_until = last + 3 * HEARTBEAT_S
+    while time.monotonic() < stalled_until:
+        seen.append(program.line())
+        now = time.monotonic()
+        gaps.append(now - last)
+        last = now
+
+    assert [line["type"] for line in seen if line["type"] != "heartbeat"] == ["hello", "status"]
+    assert max(gaps) < HEARTBEAT_S + 1.0
+
+    program.send(audio[len(audio) // 2 :])
+    lines = program.finish()
+    assert [line["type"] for line in lines] == ["ready", "language", "segment", "progress", "done"]
+    assert lines[0]["model"]["repo"] == QWEN_MODELS["qwen3-asr-1.7b"].repo
 
 
 # What a cancelled or dropped caller looks like: nobody reads stdout any more. The process

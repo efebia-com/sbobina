@@ -26,26 +26,13 @@ from huggingface_hub import snapshot_download
 
 import machine
 from audio import RATE, silent
-from config import Checkpoint
+from config import QWEN_LANGUAGES, Checkpoint
 from errors import UnsupportedOptionError
 from segments import CutShort, Decode, Heard, Spoken
 from sentences import split
 
 
-# The languages the aligner times with no other dependency (Japanese and Korean would need two
-# more), by the code sbobina uses and the name Qwen takes.
-LANGUAGES = {
-    "de": "German",
-    "en": "English",
-    "es": "Spanish",
-    "fr": "French",
-    "it": "Italian",
-    "pt": "Portuguese",
-    "ru": "Russian",
-    "yue": "Cantonese",
-    "zh": "Chinese",
-}
-_CODES = {name.casefold(): code for code, name in LANGUAGES.items()}
+_CODES = {name.casefold(): code for code, name in QWEN_LANGUAGES.items()}
 # The port's word for a generation that ended by itself. Its others, `repetition` and
 # `length`, leave the rest of the piece unsaid.
 _COMPLETE = "eos"
@@ -96,7 +83,7 @@ class Port:
 
 
 def _no_times(language: str) -> UnsupportedOptionError:
-    covered = ", ".join(LANGUAGES)
+    covered = ", ".join(QWEN_LANGUAGES)
     message = (
         f"Qwen3-ASR has no times for {language} here (it has them for {covered}): "
         "use a Whisper model, -m large-v3 or -m turbo"
@@ -106,10 +93,10 @@ def _no_times(language: str) -> UnsupportedOptionError:
 
 # The name Qwen takes for the language `code`, or the refusal of one it cannot time.
 def language_name(code: str) -> str:
-    if code not in LANGUAGES:
+    if code.lower() not in QWEN_LANGUAGES:
         given = f"'{code}'"
         raise _no_times(given)
-    return LANGUAGES[code]
+    return QWEN_LANGUAGES[code.lower()]
 
 
 # Where the Silero VAD hears speech in `audio`, as (start, end) in seconds. After
