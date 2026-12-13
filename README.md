@@ -1,16 +1,16 @@
 # sbobina
 
-Audio or video file in, transcript out. Whisper `large-v3-turbo` via
+Audio or video file in, transcript out. Whisper via
 [faster-whisper](https://github.com/SYSTRAN/faster-whisper), or via
 [mlx-whisper](https://github.com/ml-explore/mlx-examples/tree/main/whisper) on the
 GPU of an Apple Silicon Mac, where [Qwen3-ASR](#qwen3-asr-on-apple-silicon) can be asked
-for instead.
+for instead. Which model and settings run [depends on the machine](#what-runs-by-default).
 
 ```bash
 git clone https://github.com/efebia-com/sbobina && cd sbobina
 uv export --locked --no-dev --no-emit-project --no-hashes -o constraints.txt
 uv tool install . --constraints constraints.txt
-sbobina --check       # which device and compute type it picked
+sbobina --check       # what would run on this machine, and why
 sbobina meeting.m4a   # -> meeting.txt
 ```
 
@@ -35,21 +35,34 @@ it depends on) and Linux and Windows machines without a GPU download it too.
 - Python 3.14, which uv fetches if the machine has none (3.15 is not possible yet: onnxruntime
   has no wheels for it).
 - Intel Macs are not supported.
-- First run downloads the model (~1.6 GB for `turbo`) into the Hugging Face cache, then
-  works offline. `--model-dir` moves the models; set `HF_HOME` to keep everything the
-  download writes in one folder.
+- First run downloads the model into the Hugging Face cache (~3.1 GB for `large-v3` on a
+  Mac, ~1.6 GB for `turbo` elsewhere), then works offline. `--model-dir` moves the models;
+  set `HF_HOME` to keep everything the download writes in one folder.
 - onnxruntime, which runs the speech detector, has usage telemetry that sends events with a
   machine identifier to its vendor: sbobina turns it off (`ORT_DISABLE_TELEMETRY`).
 
-## Device selection
+## What runs by default
 
-No flags needed: `float16` on Turing and newer, `int8_float32` on Pascal (faster
-than float32 *and* it fits in 4 GB), `int8` on CPU, with every core. On an Apple
-Silicon Mac the GPU through mlx-whisper, in `float16`: there decoding is greedy
-(mlx-whisper has no beam search, so `--beam-size` can only be 1).
+No flags needed. Each value was chosen by measuring ([benchmarks](docs/benchmarks.md)),
+and each option wins over its own.
+
+| Machine | Model | Compute type | Beam | VAD | `--batch-size` |
+|---|---|---|---|---|---|
+| Apple Silicon GPU | `large-v3` | `float16` | 1 | on | 1 |
+| NVIDIA GPU | `turbo` | `float16` on Turing and newer, `int8_float32` on Pascal | 5 | on | 1 |
+| Processor only | `turbo` | `int8`, on every core it may use | 5 | on | 1 |
 
 With no `--device`, a machine with no usable GPU runs on the processor. A device asked
-for by name (`--device cuda`, `--device mlx`) and not there is an error.
+for by name (`--device cuda`, `--device mlx`) and not there is an error. On an Apple
+Silicon Mac decoding is greedy: mlx-whisper has no beam search, so `--beam-size` can only
+be 1.
+
+The aliases `turbo` and `large-v3` load the commit of the model that was measured; a repo
+named in full loads its newest.
+
+`--check` prints the machine, the settings and the reason for each, and loads nothing. It
+warns when the model may not fit in the memory there is, or when a processor may not keep
+up with the audio (an estimate: only two processors were measured).
 
 ## Qwen3-ASR on Apple Silicon
 
@@ -150,7 +163,7 @@ stderr and to the log file.
   `--level/--no-level`, `--model-dir`, `--lock` and `--log-dir` apply; AUDIO, `-o`, `-f`, `-l`,
   `--duration` and `--check` are refused.
 
-On a GTX 1050 Ti (`int8_float32`, `--batch-size 1`) a 5 s window takes about 2.6 s.
+On a GTX 1050 Ti (`int8_float32`) a 5 s window takes about 2.6 s.
 
 ## Sharing a GPU
 

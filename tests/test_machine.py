@@ -77,9 +77,10 @@ class _FakePascalCtranslate2:
 
 def test_auto_picks_the_apple_gpu_when_there_is_one(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(machine, "_apple_gpu", lambda: True)
-    monkeypatch.setattr(machine, "_apple_chip", lambda: "Apple M4 Pro")
+    monkeypatch.setattr(machine, "_apple_device", lambda: ("Apple M4 Pro", 17_000_000_000))
     resolved = machine.resolve()
     assert (resolved.device, resolved.compute_type, resolved.gpu_name) == (DEVICE_MLX, "float16", "Apple M4 Pro")
+    assert (resolved.memory, resolved.free_memory) == (17_000_000_000, None)
 
 
 # A device asked for by name is used or the run stops: a transcription ten times slower must
@@ -118,14 +119,23 @@ def _fake_nvml(monkeypatch: pytest.MonkeyPatch, *, loads: bool) -> list[str]:
         buffer.value = b"NVIDIA GeForce GTX 1050 Ti"
         return 0
 
-    functions = {"nvmlDeviceGetHandleByIndex_v2": get_handle, "nvmlDeviceGetName": get_name}
+    def get_memory(_handle: object, memory: ctypes.c_void_p) -> int:
+        card = ctypes.cast(memory, ctypes.POINTER(pynvml.c_nvmlMemory_t)).contents
+        card.total, card.free = 4_000_000_000, 3_000_000_000
+        return 0
+
+    functions = {
+        "nvmlDeviceGetHandleByIndex_v2": get_handle,
+        "nvmlDeviceGetName": get_name,
+        "nvmlDeviceGetMemoryInfo": get_memory,
+    }
     monkeypatch.setattr(pynvml, "nvmlInit", init)
     monkeypatch.setattr(pynvml, "nvmlShutdown", lambda: calls.append("shutdown"))
     monkeypatch.setattr(pynvml, "_nvmlGetFunctionPointer", functions.__getitem__)
     return calls
 
 
-def test_the_gpu_is_named_by_nvml_as_text_and_the_library_is_shut_down_again(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_gpu_is_described_by_nvml_and_the_library_is_shut_down_again(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _fake_nvml(monkeypatch, loads=True)
     monkeypatch.setattr(machine, "_apple_gpu", lambda: False)
     monkeypatch.setattr(machine, "_ctranslate2", lambda: _FakePascalCtranslate2)
@@ -137,15 +147,16 @@ def test_the_gpu_is_named_by_nvml_as_text_and_the_library_is_shut_down_again(mon
         "int8_float32",
         "NVIDIA GeForce GTX 1050 Ti",
     )
+    assert (resolved.memory, resolved.free_memory) == (4_000_000_000, 3_000_000_000)
     assert calls == ["init", "shutdown"]
 
 
-def test_a_gpu_whose_nvml_will_not_load_still_runs_and_is_just_not_named(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_gpu_whose_nvml_will_not_load_still_runs_and_is_just_not_described(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _fake_nvml(monkeypatch, loads=False)
     monkeypatch.setattr(machine, "_apple_gpu", lambda: False)
     monkeypatch.setattr(machine, "_ctranslate2", lambda: _FakePascalCtranslate2)
 
     resolved = machine.resolve(DEVICE_CUDA)
 
-    assert (resolved.device, resolved.gpu_name) == (DEVICE_CUDA, None)
+    assert (resolved.device, resolved.gpu_name, resolved.memory) == (DEVICE_CUDA, None, None)
     assert calls == []

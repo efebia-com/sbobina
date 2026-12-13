@@ -61,8 +61,8 @@ def speech_only(audio: np.ndarray) -> tuple[np.ndarray, Timeline | None]:
 
 
 # The local folder of the model in *repo*, downloaded if it is not there yet.
-def fetch(repo: str, model_dir: Path | None) -> str:
-    return snapshot_download(repo, cache_dir=model_dir)
+def fetch(repo: str, revision: str | None, model_dir: Path | None) -> str:
+    return snapshot_download(repo, revision=revision, cache_dir=model_dir)
 
 
 def load(path: str, *, compute_type: str, vad: bool) -> Decode:

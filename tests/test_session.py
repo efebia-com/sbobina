@@ -11,10 +11,11 @@ import engine_qwen
 import models
 import session
 from audio import RATE
-from config import MLX_MODELS, MODELS, QWEN_ALIGNER, QWEN_MODELS, Checkpoint, Settings
+from config import MLX_MODELS, MODELS, NVIDIA_GPU, PINNED, QWEN_ALIGNER, QWEN_MODELS, Checkpoint
 from errors import ModelUnavailableError, UnknownModelError, UnsupportedOptionError, code_of
 from machine import DEVICE_CPU, DEVICE_CUDA, DEVICE_MLX, Backend
-from models import Engine, Options, check_language, load, resolve_batch_size, resolve_beam_size, resolve_model
+from models import Engine, check_language, load
+from planning import Options, resolve_batch_size, resolve_beam_size, resolve_model
 from segments import CutShort, Segment, fault
 from session import Advanced, Decoded, Discarded, Event, Finished, Language, Skipped
 from tests.sounds import silence, tone
@@ -341,9 +342,12 @@ def test_every_alias_names_a_model_on_every_backend() -> None:
     assert set(MLX_MODELS) == set(MODELS)
 
 
-def test_the_default_batch_is_large_on_gpu_and_one_on_cpu() -> None:
-    assert resolve_batch_size(None, DEVICE_CUDA, vad=True) == Settings.gpu_batch_size
-    assert resolve_batch_size(None, DEVICE_CPU, vad=True) == Settings.cpu_batch_size
+# Several windows at a time skipped whole sentences on long audio (docs/benchmarks.md).
+def test_by_default_one_window_is_decoded_at_a_time_on_every_device() -> None:
+    for device in (DEVICE_CUDA, DEVICE_CPU, DEVICE_MLX):
+        assert resolve_batch_size(None, device, vad=True) == 1
+    asked = 8
+    assert resolve_batch_size(asked, DEVICE_CUDA, vad=True) == asked
 
 
 def test_a_zero_or_negative_batch_is_clamped_to_one() -> None:
@@ -364,7 +368,7 @@ def test_mlx_decodes_one_window_at_a_time_whatever_is_asked() -> None:
 
 
 def test_the_beam_is_five_unless_asked_and_on_mlx_only_one_can_be() -> None:
-    assert resolve_beam_size(None, DEVICE_CUDA) == Settings.beam_size
+    assert resolve_beam_size(None, DEVICE_CUDA) == NVIDIA_GPU.beam_size
     asked = 2
     assert resolve_beam_size(asked, DEVICE_CPU) == asked
     assert resolve_beam_size(None, DEVICE_MLX) == 1
@@ -377,8 +381,8 @@ def test_the_beam_is_five_unless_asked_and_on_mlx_only_one_can_be() -> None:
 def _fake_ctranslate2(monkeypatch: pytest.MonkeyPatch, snapshot: Path) -> dict[str, object]:
     calls: dict[str, object] = {}
 
-    def fetch(repo: str, _model_dir: Path | None) -> str:
-        calls["fetched"] = repo
+    def fetch(repo: str, revision: str | None, _model_dir: Path | None) -> str:
+        calls["fetched"] = (repo, revision)
         return str(snapshot)
 
     def load(path: str, **settings: object) -> None:
@@ -395,6 +399,7 @@ def test_loading_settles_the_options_and_names_the_snapshot(monkeypatch: pytest.
     engine = load(Options(), _CPU)
 
     assert (engine.repo, engine.revision) == (MODELS["turbo"], "0a1b2c")
+    assert calls["fetched"] == (MODELS["turbo"], PINNED[MODELS["turbo"]])
     assert (engine.beam_size, engine.batch_size, engine.vad) == (5, 1, True)
     assert calls["loaded"] == (
         str(tmp_path / "snapshots" / "0a1b2c"),
@@ -419,7 +424,7 @@ def test_a_local_folder_is_loaded_as_it_is_and_has_no_revision(monkeypatch: pyte
 def test_a_model_that_cannot_be_loaded_says_so_with_its_cause(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cause: str, code: str
 ) -> None:
-    def broken(_repo: str, _model_dir: Path | None) -> str:
+    def broken(_repo: str, _revision: str | None, _model_dir: Path | None) -> str:
         raise RuntimeError(cause)
 
     _fake_ctranslate2(monkeypatch, tmp_path)

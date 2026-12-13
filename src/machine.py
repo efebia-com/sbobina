@@ -1,12 +1,14 @@
-# Picks device and compute type. The only module that knows what the machine is.
+# Picks device and compute type, and says what the machine has. The only module that asks the
+# hardware.
 #
 # The whole point of this project is that the user passes no flags: the same
 # command line must do the right thing on a GTX 1050 Ti, on an RTX 5090, on a
-# MacBook and on a laptop with no GPU at all. There are two real decisions, and
-# both live here.
+# MacBook and on a laptop with no GPU at all. Device and compute type are decided
+# here; what runs on them is planning.py's.
 
+import contextlib
+import os
 import platform
-import subprocess
 import sys
 from dataclasses import dataclass
 from types import ModuleType
@@ -51,11 +53,19 @@ CPU_PREFERENCE = ("int8", "int8_float32", "float32")
 MLX_PREFERENCE = ("float16", "float32")
 
 
+# The machine as found. None means unknown, or nothing to say for this device.
 @dataclass(frozen=True)
 class Backend:
     device: str
     compute_type: str
     gpu_name: str | None
+    # Bytes a model can use: the NVIDIA card's memory, or what Metal recommends on a Mac.
+    memory: int | None = None
+    # Bytes of the card's memory nothing else holds now.
+    free_memory: int | None = None
+    # Logical processors this process may run on, and the kind of processor they are.
+    processors: int | None = None
+    architecture: str | None = None
 
 
 # CTranslate2, imported only after the CUDA libraries have been registered.
@@ -116,25 +126,32 @@ def _cuda_device_count(ctranslate2: ModuleType) -> int:
         return 0
 
 
-# The first GPU's name according to NVML, the library the NVIDIA driver ships, or None.
+# The first GPU's name, memory and free memory according to NVML, the library the NVIDIA
+# driver ships; None for each when NVML cannot say.
 #
-# Only feeds the line sbobina prints and the log. Best-effort in the strict sense: NVML
-# may fail to load on a machine whose GPU works, and then we print one line less. It is
-# imported here because the wheel is not installed on macOS. It replaces a call to
-# nvidia-smi, which needed a subprocess and a binary that may not be on the PATH.
-def _gpu_name() -> str | None:
+# Only feeds what sbobina says about the machine. Best-effort in the strict sense: NVML may
+# fail to load on a machine whose GPU works, and then there is less to say. It is imported
+# here because the wheel is not installed on macOS. CUDA_VISIBLE_DEVICES does not apply to
+# NVML: on a machine with several cards this may be another card than CTranslate2's.
+def _nvidia_card() -> tuple[str | None, int | None, int | None]:
     import pynvml
 
     try:
         pynvml.nvmlInit()
     except pynvml.NVMLError:
-        return None
+        return None, None, None
+    name = memory = None
     try:
-        return pynvml.nvmlDeviceGetName(pynvml.nvmlDeviceGetHandleByIndex(0))
-    except pynvml.NVMLError:
-        return None
+        # A card that tells its name and not its memory is still named.
+        with contextlib.suppress(pynvml.NVMLError):
+            handle = pynvml.nvmlDeviceGetHandleByIndex(0)
+            name = pynvml.nvmlDeviceGetName(handle)
+            memory = pynvml.nvmlDeviceGetMemoryInfo(handle)
     finally:
         pynvml.nvmlShutdown()
+    if memory is None:
+        return name, None, None
+    return name, memory.total, memory.free
 
 
 # Whether mlx-whisper can run here: an Apple Silicon Mac, with MLX installed and Metal answering.
@@ -151,29 +168,22 @@ def _apple_gpu() -> bool:
     return mx.metal.is_available()
 
 
-# The Mac's chip according to sysctl ("Apple M4 Pro"), or None. Only feeds the printed line, like
-# `_gpu_name`.
-def _apple_chip() -> str | None:
-    try:
-        result = subprocess.run(
-            ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=True,
-        )
-    except OSError, subprocess.SubprocessError:
-        return None
-    return result.stdout.strip() or None
+# What Metal says of the GPU: the chip's name and the memory it recommends a process keep to.
+def _apple_device() -> tuple[str, int]:
+    import mlx.core as mx
+
+    info = mx.device_info()
+    return info["device_name"], info["max_recommended_working_set_size"]
 
 
 # A device asked for by name and not there is an error: going on with another one would
 # let a transcription ten times slower pass for a normal one.
 def resolve(device: str = DEVICE_AUTO, compute_type: str = COMPUTE_AUTO) -> Backend:
+    memory = free_memory = None
     if device in (DEVICE_AUTO, DEVICE_MLX) and _apple_gpu():
         resolved_device = DEVICE_MLX
         supported = set(MLX_PREFERENCE)
-        gpu_name = _apple_chip()
+        gpu_name, memory = _apple_device()
     elif device == DEVICE_MLX:
         message = "no Apple Silicon GPU for MLX here (--device mlx)"
         raise DeviceUnavailableError(message)
@@ -187,16 +197,29 @@ def resolve(device: str = DEVICE_AUTO, compute_type: str = COMPUTE_AUTO) -> Back
                 raise DeviceUnavailableError(message)
             resolved_device = DEVICE_CUDA if found else DEVICE_CPU
         supported = set(ctranslate2.get_supported_compute_types(resolved_device))
-        gpu_name = _gpu_name() if resolved_device == DEVICE_CUDA else None
+        gpu_name = None
+        if resolved_device == DEVICE_CUDA:
+            gpu_name, memory, free_memory = _nvidia_card()
 
     resolved_compute = choose_compute_type(resolved_device, compute_type, supported)
 
-    backend = Backend(device=resolved_device, compute_type=resolved_compute, gpu_name=gpu_name)
+    backend = Backend(
+        device=resolved_device,
+        compute_type=resolved_compute,
+        gpu_name=gpu_name,
+        memory=memory,
+        free_memory=free_memory,
+        processors=os.process_cpu_count(),
+        architecture=platform.machine(),
+    )
     log.info(
         "backend resolved",
         device=backend.device,
         compute_type=backend.compute_type,
         gpu=backend.gpu_name,
+        memory=backend.memory,
+        free_memory=backend.free_memory,
+        processors=backend.processors,
         supported=sorted(supported),
     )
     return backend

@@ -26,33 +26,98 @@ def _log_dir() -> Path:
     return _state_dir() / "logs"
 
 
-# The defaults of a run. A command-line option wins over the value here.
+# What holds on every machine. A command-line option wins over the value here.
 @dataclass(frozen=True)
 class Settings:
     log_dir: Path = field(default_factory=_log_dir)
-    model: str = "turbo"
-    vad: bool = True
     # Quiet speech brought up before the VAD and the model (level.py).
     level: bool = True
-    # CTranslate2 only: mlx-whisper has no beam search, so on MLX the beam is 1.
-    beam_size: int = 5
-    # faster-whisper decodes several windows in parallel and on a mid-range GPU that
-    # is worth a 3-4x speedup; past 16 the gain flattens out and VRAM starts to
-    # matter for real, so 8 is the point where a 3060 is as comfortable as a 4090.
-    gpu_batch_size: int = 8
-    # On CPU batching does not pay off: there is no massive parallelism to saturate,
-    # and the extra copies cost more than they save.
-    cpu_batch_size: int = 1
+
+
+# What one kind of machine runs when the command line does not say, and the line `--check`
+# gives for each value. Chosen by the rule of docs/benchmarks.md among what was measured
+# there: change a value here only with a measurement there.
+@dataclass(frozen=True)
+class Default:
+    model: str
+    beam_size: int
+    batch_size: int
+    vad: bool
+    why_model: str
+    why_beam: str
+    why_vad: str
+    why_batch: str
+    # Times real time, on the one machine of this kind it was measured on.
+    speed: str
+
+
+_WHY_VAD = "without it the model invents a phrase every 30 s of silence or noise at the end (measured)"
+
+# large-v3 against turbo, both fp16 with VAD: turbo is 0.36 points of macro WER worse on 696
+# sentences (95% CI 0.11 to 0.62) and the same on an hour.
+APPLE_GPU = Default(
+    model="large-v3",
+    # mlx-whisper has no beam search and decodes one window at a time.
+    beam_size=1,
+    batch_size=1,
+    vad=True,
+    why_model="turbo had 0.36 points more WER on 696 sentences and the same on an hour (measured)",
+    why_beam="mlx-whisper has no beam search",
+    why_vad=_WHY_VAD,
+    why_batch="mlx-whisper decodes one window at a time",
+    speed="17 to 19x real time on an M4 Pro (measured); not measured on other chips",
+)
+
+# turbo int8 beam 5, one window at a time. Words lost on two hours of audio in holes of 8 or
+# more: 42, against 140 for the same with 8 windows at a time and 77 for large-v3 beam 1.
+NVIDIA_GPU = Default(
+    model="turbo",
+    beam_size=5,
+    batch_size=1,
+    vad=True,
+    why_model="large-v3 was better on sentences, but lost more words on long audio and is half as fast (measured)",
+    why_beam="beam 1 had 0.34 points more WER on 696 sentences (measured, 8 windows at a time)",
+    why_vad=_WHY_VAD,
+    why_batch="8 windows at a time skipped whole sentences on long audio (measured)",
+    speed="4.4x real time or more on a GTX 1050 Ti (measured); not measured on other cards",
+)
+
+# On a processor large-v3 was not significantly more accurate than turbo, and it is slower.
+PROCESSOR = Default(
+    model="turbo",
+    beam_size=5,
+    batch_size=1,
+    vad=True,
+    why_model="large-v3 was not significantly more accurate and is slower (measured on an M4 Pro)",
+    why_beam="as on an NVIDIA GPU; not measured apart on a processor",
+    why_vad=_WHY_VAD,
+    why_batch="one window at a time, as measured; more was not measured on a processor",
+    speed="estimated from one core of an i7-8750H; not measured on this processor",
+)
+
+# Peak memory measured for a model on a kind of device, in GB.
+MEMORY_GB = {
+    ("mlx", "large-v3"): 4.1,
+    ("mlx", "turbo"): 2.6,
+    ("mlx", "qwen3-asr-1.7b"): 8.2,
+    ("cuda", "large-v3"): 2.9,
+    ("cuda", "turbo"): 1.5,
+    ("cpu", "turbo"): 2.1,
+}
+
+# Times real time of turbo int8 beam 5 on one core of an i7-8750H over 5 minutes of audio,
+# scaled from a run held to a quarter of a logical processor. An estimate under this margin
+# is reported as possibly slower than the audio.
+TURBO_SPEED_PER_CORE = 0.28
+REAL_TIME_MARGIN = 1.5
 
 
 # Checkpoints already converted to the CTranslate2 format. OpenAI's official
 # builds cannot be fed to faster-whisper without conversion, so the aliases point
 # at the pre-converted repos hosted on Hugging Face.
 #
-# `turbo` is the default and it is not a compromise: large-v3-turbo has its
-# decoder pruned from 32 layers to 4, so it runs ~5x faster than large-v3 with a
-# WER difference nobody notices on spoken language. The smaller models stay for
-# machines without a GPU, where turbo turns slow.
+# large-v3-turbo has large-v3's decoder pruned from 32 layers to 4: faster, and a
+# little less accurate. The smaller models stay for whoever asks for them.
 #
 # `large-v3-turbo` and `large-v3` are duplicates on purpose: they are what the
 # checkpoints are actually called on Hugging Face and in every tutorial, so they
@@ -91,6 +156,16 @@ MLX_MODELS = {
 class Checkpoint:
     repo: str
     revision: str
+
+
+# The commits of the Whisper repos that were measured. An alias loads them; a repo named in
+# full loads whatever is newest there.
+PINNED = {
+    "deepdml/faster-whisper-large-v3-turbo-ct2": "4df90f75321148c3a29a9e2351b7ddf8f5b115a8",
+    "Systran/faster-whisper-large-v3": "edaa852ec7e145841d8ffdb056a99866b5f0a478",
+    "mlx-community/whisper-large-v3-mlx": "49e6aa286ad60c14352c404340ded53710378a11",
+    "mlx-community/whisper-large-v3-turbo": "a4aaeec0636e6fef84abdcbe3544cb2bf7e9f6fb",
+}
 
 
 # Qwen3-ASR, on an Apple Silicon GPU only (engine_qwen.py): the model, and the aligner that

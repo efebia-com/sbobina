@@ -60,7 +60,7 @@ def decode(audio, language):
     return [spoken(0.0, 1.0, "parole segrete")], heard
 
 
-def fetch(repo, model_dir):
+def fetch(repo, revision, model_dir):
     if behaviour == "no-model":
         raise OSError("Repository not found")
     return "/nowhere/snapshots/abc123"

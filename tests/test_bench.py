@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from scripts.analyze import metrics, repeating
+from scripts.analyze import metrics, paired, repeating
 from scripts.measure import Trace, inputs, measure, pending, request
 from scripts.score import marker, read, recordings
 from scripts.streams import join, noise
@@ -113,3 +113,35 @@ def test_trailing_words_can_cross_the_boundary_or_start_in_the_tail() -> None:
     assert "after=1 suffix=2" in metrics(row, reference)
     assert repeating(["uno", "due"] * 4)
     assert not repeating(["uno", "due"] * 3)
+
+
+def _stream(path: Path, clip: str, text: str) -> Path:
+    path.write_text(json.dumps({"clip": clip, "text": text}) + "\n")
+    return path
+
+
+def test_long_streams_are_compared_sentence_by_sentence_and_skipped_passages_counted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    said = ["uno due tre quattro cinque", "sei sette otto nove dieci", "undici dodici tredici"]
+    english = ["red green blue", "black white pink"]
+    references = {}
+    for language, sentences in (("it_it", said), ("en_us", english)):
+        (tmp_path / f"{language}.jsonl").write_text("".join(json.dumps({"text": t}) + "\n" for t in sentences))
+        references[f"{language}-3600.wav"] = {"text": " ".join(sentences)}
+    streams = tmp_path / "streams.json"
+    streams.write_text(json.dumps(references))
+    base_it = _stream(tmp_path / "base.it.jsonl", "it_it-3600.wav", " ".join(said))
+    base_en = _stream(tmp_path / "base.en.jsonl", "en_us-3600.wav", " ".join(english))
+    skipping = _stream(tmp_path / "skip.it.jsonl", "it_it-3600.wav", said[2])
+    other_en = _stream(tmp_path / "skip.en.jsonl", "en_us-3600.wav", "red green glue black white pink")
+
+    paired(streams, tmp_path, [base_it, base_en, skipping, other_en])
+
+    _header, base, candidate = capsys.readouterr().out.splitlines()
+    assert base.split() == ["base.it", "0.00/0.00", "0.00", "+0.00", "[+0.00,", "+0.00]", "0"]
+    # Ten words in a row left out of 13 in Italian, one word wrong of 6 in English.
+    assert candidate.split()[1:4] == ["76.92/16.67", "46.79", "+46.79"]
+    assert candidate.split()[-1] == "10"
+    with pytest.raises(ValueError, match="en_us"):
+        paired(streams, tmp_path, [base_en, base_it])

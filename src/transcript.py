@@ -9,6 +9,7 @@ import lock
 import machine
 import models
 import output
+import planning
 import session
 from audio import STDIN
 from errors import SbobinaError, reason
@@ -57,12 +58,14 @@ def run(command: Command) -> None:
         if command.lock_file:
             lock.take(command.lock_file, console.waiting_for_lock)
         resolved = machine.resolve(command.device, command.compute_type)
+        chosen = planning.plan(resolved, command.options, device=command.device, compute_type=command.compute_type)
     except SbobinaError as exc:
         console.fail(str(exc))
 
-    console.describe(resolved)
     if command.check:
+        console.check(resolved, chosen)
         return
+    console.describe(resolved, chosen)
     audio = command.audio
     if audio is None:
         console.fail("no file to transcribe (use --check for diagnosis only)")

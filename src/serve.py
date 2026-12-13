@@ -25,6 +25,7 @@ import console
 import lock
 import machine
 import models
+import planning
 import session
 from errors import reason
 from formats import segment_fields
@@ -169,7 +170,7 @@ def run(options: models.Options, device: str, compute_type: str, *, lock_file: P
         if lock_file:
             lock.take(lock_file, console.waiting_for_lock)
         resolved = machine.resolve(device, compute_type)
-        console.describe(resolved)
+        console.describe(resolved, planning.plan(resolved, options))
         engine = models.load(options, resolved)
     except Exception as exc:  # noqa: BLE001
         # Best-effort boundary, as in the one-shot path: a compute type the card

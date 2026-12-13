@@ -2,11 +2,39 @@
 
 These measurements use public test audio and the same gain, chunking, language handling and segment validation as the command line. The benchmark records raw model timings before the session clips them, then scores the text the session actually returns. A discarded segment, damaged packet or truncated decode fails the run.
 
-## Short utterances on an Apple M4 Pro
+## Defaults
+
+| Machine | Model | Precision | Beam | VAD | Windows at a time | Speed |
+|---|---|---|---:|---|---:|---|
+| Apple Silicon GPU | large-v3 | float16 | 1 | on | 1 | 17 to 19x real time on an M4 Pro |
+| NVIDIA GPU | large-v3-turbo | int8_float32 where there is no float16 | 5 | on | 1 | 4.4x or more on a GTX 1050 Ti with 4 GB |
+| Processor only | large-v3-turbo | int8 | 5 | on | 1 | estimated, see [On a processor](#on-a-processor) |
+
+The command line wins over each value on its own. `sbobina --check` says which values a run would use and why. On an NVIDIA card with float16 the precision is float16, which was not measured here.
+
+### How a default is chosen
+
+1. A setting is eligible if it fits in memory, holds real time on an hour of audio where that was measured, transcribes any language Whisper does and adds no words on silence or noise after the speech.
+2. Among the eligible, the fastest is the default unless a slower one wins: better on the sentences or on the hour with a 95% paired interval that excludes zero, and not worse in that way on the other.
+3. When the hour contradicts a result on the sentences (its error rate, at two decimals, favours the other), the sentences do not decide: the setting that loses fewer words in holes on the hour wins.
+
+Words lost in holes are reference words in a run of eight or more with nothing aligned to them, summed over the Italian and the English hour. Shorter runs are ordinary recognition errors. A missing passage of eight words is something the reader of a long transcript cannot repair.
+
+What this gives:
+
+- Apple Silicon: large-v3 replaces turbo. It is better on the sentences and the hour is a tie (3.82 both). Qwen3-ASR without VAD is better on the hour and adds words on noise. With VAD it wins on neither test. It also has times for nine languages only.
+- NVIDIA: eight windows at a time beat one on the sentences, and the hour says the opposite: 140 words lost in holes against 42. large-v3 beat turbo on the sentences, and the hour says the opposite: 77 against 42. Turbo with one window at a time also loses the fewest words when holes start at five, ten or fifteen words.
+- Processor only: large-v3 was not better with an interval excluding zero on 200 sentences, and it is slower.
+
+The rule was written after these measurements, to make the choice repeatable. A new candidate is judged by it.
+
+## Short utterances
 
 The FLEURS test set contains several recordings of some sentences. Use the first recording of each distinct sentence ID, giving 346 Italian and 350 English utterances. Supply the language. Each error rate pools edits and reference lengths within a language. The macro word error rate (WER) gives each language equal weight. Lower is better.
 
-| MLX model | VAD | WER it / en (%) | CER it / en (%) | Basic English WER (%) | Macro WER (%) | Difference from first row in points (95% CI) |
+Apple M4 Pro, MLX:
+
+| Model | VAD | WER it / en (%) | CER it / en (%) | Basic English WER (%) | Macro WER (%) | Difference from first row in points (95% CI) |
 |---|---|---:|---:|---:|---:|---:|
 | large-v3, fp16 | on | 2.52 / 4.08 | 0.83 / 1.66 | 4.75 | 3.30 | Reference |
 | large-v3, fp16 | off | 2.44 / 4.00 | 0.81 / 1.64 | 4.61 | 3.22 | -0.08 [-0.27, +0.10] |
@@ -14,26 +42,91 @@ The FLEURS test set contains several recordings of some sentences. Use the first
 | Qwen3-ASR 1.7B, fp16 | on | 3.18 / 3.55 | 1.39 / 1.47 | 5.56 | 3.36 | +0.06 [-0.29, +0.41] |
 | Qwen3-ASR 1.7B, fp16 | off | 2.76 / 3.24 | 0.94 / 1.35 | 4.41 | 3.00 | -0.30 [-0.61, +0.01] |
 
-With voice activity detection (VAD) enabled, large-v3 beats turbo. The interval for each Qwen comparison includes zero. Short clips alone cannot establish sustained speed. The runs use greedy decoding, batch size one and the default gain. Some runs predate the change that clips times to the decoded audio. That change preserves text.
+GTX 1050 Ti, CTranslate2 in int8_float32 with VAD:
+
+| Model | Beam | Windows at a time | WER it / en (%) | CER it / en (%) | Basic English WER (%) | Macro WER (%) | Difference from first row in points (95% CI) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| large-v3-turbo | 5 | 1 | 2.96 / 4.27 | 0.99 / 1.72 | 4.84 | 3.62 | Reference |
+| large-v3-turbo | 5 | 8 | 2.71 / 4.17 | 1.03 / 1.78 | 4.75 | 3.44 | -0.18 [-0.33, -0.02] |
+| large-v3 | 1 | 1 | 2.54 / 4.12 | 0.88 / 1.65 | 4.81 | 3.33 | -0.29 [-0.54, -0.05] |
+| large-v3-turbo | 1 | 8 | 3.01 / 4.55 | 1.11 / 2.06 | 5.14 | 3.78 | +0.16 [-0.10, +0.52] |
+
+Beam 1 is 0.34 points worse than beam 5 with eight windows at a time (95% CI 0.11 to 0.68). For large-v3 beam 5 was no more accurate than beam 1 on the 200 sentences of the pilot set: beam 1 differed by -0.18 [-0.42, +0.05].
+
+Short clips alone cannot establish sustained speed, or what happens between the windows of a long recording. Some MLX runs predate the change that clips times to the decoded audio. That change preserves text.
 
 Use the same Whisper text normalizer for references and hypotheses. Remove bracket characters first to retain the words inside. Italian uses the basic normalizer with accents preserved. English uses the English normalizer, including its number rules. Basic English WER uses the basic normalizer instead. Character error rate (CER) includes spaces. The paired percentile intervals use 10,000 bootstrap samples, resampling sentences independently within each language and sharing the indices across candidates. Intervals describe individual comparisons.
+
+## An hour of audio
+
+One hour per language from stdin: 228 Italian and 340 English sentences with pauses between them. Errors are charged to the sentence of their reference words after one alignment of the whole hour, and the intervals resample sentences as above. One run per setting; a repeat of large-v3 on the M4 Pro gave the same text.
+
+Apple M4 Pro, MLX:
+
+| Model | VAD | WER it / en (%) | Macro WER (%) | Difference from first row (95% CI) | Words lost in holes | Speed | Peak memory (GB) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| large-v3, fp16 | on | 3.37 / 4.28 | 3.82 | Reference | 42 | 18x | 4.05 |
+| large-v3, fp16 | off | 3.38 / 4.48 | 3.93 | +0.11 [-0.56, +0.74] | 50 | 17 to 18x | 4.10 |
+| large-v3-turbo, fp16 | on | 3.14 / 4.50 | 3.82 | -0.00 [-0.74, +0.74] | 27 | 40x | 2.58 |
+| Qwen3-ASR 1.7B, fp16 | on | 3.42 / 3.65 | 3.54 | -0.29 [-0.92, +0.27] | 0 | 15 to 16x | 8.16 |
+| Qwen3-ASR 1.7B, fp16 | off | 2.65 / 3.12 | 2.88 | -0.94 [-1.58, -0.41] | 0 | 14 to 16x | 8.16 |
+
+GTX 1050 Ti, CTranslate2 in int8_float32 with VAD. Every run on this card was held to a quarter of one logical processor to keep a laptop cool, so its speeds are lower bounds.
+
+| Model | Beam | Windows at a time | WER it / en (%) | Macro WER (%) | Difference from first row (95% CI) | Words lost in holes | Speed | Peak GPU memory (GB) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| large-v3-turbo | 5 | 1 | 2.89 / 5.17 | 4.03 | Reference | 42 | 4.4 to 4.5x | 1.44 |
+| large-v3-turbo | 5 | 8 | 3.81 / 5.66 | 4.74 | +0.71 [-0.03, +1.53] | 140 | 8.7 to 8.9x | 3.35 |
+| large-v3 | 1 | 1 | 4.01 / 4.24 | 4.13 | +0.10 [-0.70, +1.04] | 77 | 2.1 to 2.2x | 2.88 |
+
+With eight windows at a time the missing words were whole sentences. The same happened on all three five-minute streams with a short Italian ending: a sentence of 20 words was skipped, and one window at a time kept it.
+
+## Silence and noise after speech
+
+Thirty minutes of speech followed by 30, 60 or 120 seconds of digital silence, or of noise at -50 or -40 dBFS.
+
+With VAD on, large-v3 on MLX added no words to any of them, and large-v3-turbo on CTranslate2 none to the 120-second tails of silence and of noise at -40 dBFS, with one window at a time and with eight.
+
+With VAD off the model writes a phrase in about every 30-second window of the tail, such as "Grazie a tutti." or "Thank you.". Qwen3-ASR without VAD added 9 to 13 words to 120 seconds of noise and none to digital silence. This is why VAD is on everywhere.
 
 ## Short acknowledgements
 
 The first AMI test shard for each microphone includes 2,803 matched turns with the same speaker, time span and transcript. Sample ten turns per marker and keep both microphones for each turn. Pad each end with one second of silence so a very short clip reaches the recognizer. Use English and the default gain. The score requires a whole-turn match, ignoring case, punctuation, spaces and the length of a repeated m.
 
-| large-v3 fp16 | VAD | MM | HMM | MM-HMM | YEAH | Correct | Empty | Other | Of which “Thank you” |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Headset (IHM) | on | 3 | 6 | 4 | 9 | 22/40 | 7 | 11 | 1 |
-| Headset (IHM) | off | 2 | 5 | 6 | 9 | 22/40 | 5 | 13 | 4 |
-| Distant (SDM) | on | 0 | 1 | 1 | 5 | 7/40 | 17 | 16 | 3 |
-| Distant (SDM) | off | 0 | 2 | 2 | 6 | 10/40 | 1 | 29 | 14 |
+| Model | Microphone | VAD | MM | HMM | MM-HMM | YEAH | Correct | Empty | Other | Of which “Thank you” |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| large-v3, MLX | Headset (IHM) | on | 3 | 6 | 4 | 9 | 22/40 | 7 | 11 | 1 |
+| large-v3, MLX | Headset (IHM) | off | 2 | 5 | 6 | 9 | 22/40 | 5 | 13 | 4 |
+| large-v3, MLX | Distant (SDM) | on | 0 | 1 | 1 | 5 | 7/40 | 17 | 16 | 3 |
+| large-v3, MLX | Distant (SDM) | off | 0 | 2 | 2 | 6 | 10/40 | 1 | 29 | 14 |
+| turbo, CTranslate2 | Headset (IHM) | on | 2 | 6 | 3 | 9 | 20/40 | 4 | 16 | 2 |
+| turbo, CTranslate2 | Headset (IHM) | off | 3 | 5 | 6 | 9 | 23/40 | 0 | 17 | 4 |
+| turbo, CTranslate2 | Distant (SDM) | on | 0 | 1 | 1 | 5 | 7/40 | 16 | 17 | 2 |
+| turbo, CTranslate2 | Distant (SDM) | off | 0 | 2 | 2 | 5 | 9/40 | 0 | 31 | 15 |
 
-Disabling VAD recovered three more distant turns overall, with eleven more instances of “Thank you”. A distant microphone can also pick up other speakers. These isolated turns only test agreement with one speaker's label.
+Disabling VAD recovered up to three more turns in 40 at the price of many more invented “Thank you”. A distant microphone can also pick up other speakers. These isolated turns only test agreement with one speaker's label. Turbo ran one window at a time.
 
 ## Short Italian endings
 
-On the M4 Pro, large-v3 fp16 transcribed all three final utterances correctly with VAD on and off, both keeping the first detected language and detecting it again on each stretch. All twelve stdin runs cut at 313.125 seconds, leaving 6.935, 7.835 or 7.475 seconds to decode. Every ending had zero word errors and no repeated phrase. Fresh detection also returned Italian on all three endings. This small sample did not reproduce a switch to English or establish a difference between the language policies.
+On the M4 Pro, large-v3 fp16 transcribed all three final utterances correctly with VAD on and off, both keeping the first detected language and detecting it again on each stretch. All twelve stdin runs cut at 313.125 seconds, leaving 6.935, 7.835 or 7.475 seconds to decode. Every ending had zero word errors and no repeated phrase. Fresh detection also returned Italian on all three endings. Turbo on the GTX 1050 Ti got the three endings right too, with one and with eight windows at a time. This small sample did not reproduce a switch to English or establish a difference between the language policies.
+
+## Weight precision
+
+On the 100 sentences per language of the pilot set, MLX large-v3 gave the same error rate in float16 and float32 (3.08%), and float32 was half as fast. With 8-bit weights the text differed from float16 by a comma in 3 sentences, and by one word over the two hours, while peak memory fell from 3.96 to 2.59 GB. 4-bit weights were worse: large-v3 by 0.22 points (95% CI 0.06 to 0.41).
+
+## On a processor
+
+CTranslate2 with VAD on an M4 Pro, on the 100 sentences per language of the pilot set, one sentence at a time:
+
+| Model | Precision | Beam | Macro WER (%) | Difference from first row (95% CI) | Speed | Peak memory (GB) |
+|---|---|---:|---:|---:|---:|---:|
+| large-v3-turbo | int8 | 5 | 3.35 | Reference | 2.8 to 3.7x | 2.1 |
+| large-v3 | float32 | 1 | 3.08 | -0.27 [-0.61, +0.06] | 2.5 to 2.8x | 8.2 |
+| large-v3-turbo | float32 | 1 | 3.41 | +0.06 [-0.15, +0.28] | 4.6 to 5.7x | 4.4 |
+
+On this ARM processor float32 is faster than int8. On x86, where CTranslate2 has faster int8 kernels, that does not follow.
+
+On an i7-8750H with six cores, one thread held to a quarter of a logical processor transcribed five minutes of audio at 0.07x with turbo int8 beam 5, giving the same text as the GPU. That is about 0.28x for one core. `--check` estimates a processor's speed as that figure times its cores, counting two logical processors as one core on x86, and warns under 1.5x. Threads scale worse than one for one, so the estimate is optimistic. No other x86 processor was measured, and no smaller model on a processor.
 
 ## Reproduce the comparison
 
@@ -41,7 +134,7 @@ Run from the checkout with Python 3.14 and uv. The optional benchmark group supp
 
 ```bash
 uv sync --locked --group bench
-bench() { uv run --locked --group bench python -I "scripts/$1.py" "${@:2}"; }
+bench() { uv run --locked --group bench python -m "scripts.$1" "${@:2}"; }
 work=$(mktemp -d)
 bench corpus "$work/pilot" pilot
 bench corpus "$work/full" full
@@ -49,7 +142,7 @@ bench corpus "$work/ami" ami
 bench streams "$work/full" "$work/streams" --tails
 ```
 
-The positional arguments to `measure` are device, model, compute type, beam size, batch size, VAD, output and input clips. Use `--lock FILE` for a shared device. With `--stop-after SECONDS`, the command exits between clips. Repeat the same command to resume. Keep a separate output per configuration. Each JSON line records a clip, the actual model settings, load time, elapsed time, memory and segments. Each process loads its model once.
+The positional arguments to `measure` are device, model, compute type, beam size, batch size (windows at a time), VAD, output and input clips. Use `--lock FILE` for a shared device. With `--stop-after SECONDS`, the command exits between clips. Repeat the same command to resume. Keep a separate output per configuration. Each JSON line records a clip, the actual model settings, load time, elapsed time, memory and segments. Each process loads its model once.
 
 ```bash
 for vad in vad no-vad; do
@@ -63,7 +156,16 @@ bench score "$work/full" "$work/large-v3.vad.jsonl" "$work/large-v3.no-vad.jsonl
 bench score --ami "$work/ami" "$work"/ami.*.jsonl
 ```
 
-For CTranslate2 use a supported combination such as `cuda large-v3 int8_float32 5 1 vad` or `cpu turbo int8 1 1 vad`. With VAD disabled the session forces batch size one. MLX uses beam and batch size one. Whisper sampling on fallback can change an individual output on repeated runs.
+For an NVIDIA GPU, with the model, the beam and the windows at a time of each row:
+
+```bash
+bench measure cuda turbo int8_float32 5 1 vad "$work/turbo.b5.1.jsonl" "$work/full"/*.wav
+bench measure cuda turbo int8_float32 5 8 vad "$work/turbo.b5.8.jsonl" "$work/full"/*.wav
+bench measure cuda large-v3 int8_float32 1 1 vad "$work/large.b1.1.jsonl" "$work/full"/*.wav
+bench score "$work/full" "$work"/turbo.b5.1.jsonl "$work"/turbo.b5.8.jsonl "$work"/large.b1.1.jsonl
+```
+
+On a processor use `cpu turbo int8 5 1 vad` and the pilot set. With VAD disabled the session forces one window at a time. MLX uses beam 1 and one window at a time. Whisper sampling on fallback can change an individual output on repeated runs.
 
 ### Streams
 
@@ -71,28 +173,36 @@ The generator spreads pauses between complete utterances to reach exactly 30 or 
 
 ```bash
 set -o pipefail
-for vad in vad no-vad; do
+stream() { # name of the setting, then device, model, compute type, beam, batch and VAD
   for file in "$work"/streams/*.wav; do
     name=${file##*/}
-    cat "$file" | bench measure --stdin --language detect mlx large-v3 float16 1 1 "$vad" \
-      "$work/stream.$name.$vad.jsonl" "$name"
-    case "$name" in
-      it-end-*) cat "$file" | bench measure --stdin --language per-chunk mlx large-v3 float16 1 1 "$vad" \
-        "$work/stream.$name.$vad.control.jsonl" "$name" ;;
-    esac
+    cat "$file" | bench measure --stdin --language detect "${@:2}" "$work/$1.$name.jsonl" "$name"
   done
+}
+stream large mlx large-v3 float16 1 1 vad
+stream turbo mlx turbo float16 1 1 vad
+for file in "$work"/streams/it-end-*.wav; do
+  name=${file##*/}
+  cat "$file" | bench measure --stdin --language per-chunk mlx large-v3 float16 1 1 vad \
+    "$work/control.$name.jsonl" "$name"
 done
-bench analyze "$work/streams/streams.json" "$work"/stream.*.jsonl
+bench analyze "$work/streams/streams.json" "$work"/large.*.jsonl "$work"/control.*.jsonl
+bench analyze "$work/streams/streams.json" --sentences "$work/full" \
+  "$work"/large.{it_it,en_us}-3600.wav.jsonl "$work"/turbo.{it_it,en_us}-3600.wav.jsonl
 ```
 
-Use a new output file for every stdin run. Warm speed divides audio duration by session time. The second speed includes model loading from a populated cache. Neither measures downloading. RSS is peak resident memory, MLX reports peak active memory, both in decimal GB. The two can overlap on unified memory. For tails, `after` counts words in segments starting at or beyond the speech boundary. `suffix` counts trailing insertions in the word alignment, including words in segments that straddle the boundary. Inspect both alongside the plain 30-minute run. For each short Italian ending compare the normal language policy with fresh detection on every stretch. The loop flag catches four consecutive copies of a sequence of one to eight words.
+The first `analyze` prints one line per stream, with the words lost in holes. With `--sentences` it compares settings over the sentences of the streams: give each setting its Italian run, then its English run. The first pair is the reference. Use a new output file for every stdin run.
+
+Warm speed divides audio duration by session time. The second speed includes model loading from a populated cache. Neither measures downloading. RSS is peak resident memory, MLX reports peak active memory, both in decimal GB. The two can overlap on unified memory. For tails, `after` counts words in segments starting at or beyond the speech boundary. `suffix` counts trailing insertions in the word alignment, including words in segments that straddle the boundary. Inspect both alongside the plain 30-minute run. For each short Italian ending compare the normal language policy with fresh detection on every stretch. The loop flag catches four consecutive copies of a sequence of one to eight words.
 
 ### Model snapshots
 
-| MLX repository | Revision |
+| Repository | Revision |
 |---|---|
 | `mlx-community/whisper-large-v3-mlx` | `49e6aa286ad60c14352c404340ded53710378a11` |
 | `mlx-community/whisper-large-v3-turbo` | `a4aaeec0636e6fef84abdcbe3544cb2bf7e9f6fb` |
 | `mlx-community/whisper-turbo` | `ec8e501925a1e2e85b082740a208c37ff6c4f59a` |
+| `deepdml/faster-whisper-large-v3-turbo-ct2` | `4df90f75321148c3a29a9e2351b7ddf8f5b115a8` |
+| `Systran/faster-whisper-large-v3` | `edaa852ec7e145841d8ffdb056a99866b5f0a478` |
 
-Both turbo snapshots have the same configuration. All 587 tensors match in name, type and values. The Qwen model and aligner revisions are fixed in `src/config.py`. To repeat an older Whisper run after an alias changes, download its listed revision with `uv run --locked --group bench hf download REPOSITORY --revision REVISION` and pass the resulting snapshot directory as the model.
+The aliases load these commits (`PINNED` in `src/config.py`, where the Qwen model and aligner are fixed too). Both MLX turbo snapshots have the same configuration, and all 587 tensors match in name, type and values. To repeat a run on another commit, download it with `uv run --locked --group bench hf download REPOSITORY --revision REVISION` and pass the resulting snapshot directory as the model.

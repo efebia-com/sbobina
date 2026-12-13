@@ -21,7 +21,7 @@ import output
 import program
 import serve as serve_module
 import transcript
-from config import MODELS, QWEN_MODELS, Settings
+from config import APPLE_GPU, MODELS, NVIDIA_GPU, PROCESSOR, QWEN_MODELS, Settings
 from errors import reason
 from log import LOG_FILE, setup_logging
 
@@ -124,9 +124,9 @@ def _run_program(job: program.Job, log_dir: Path) -> None:
 @click.option(
     "-m",
     "--model",
-    default=Settings.model,
-    show_default=True,
-    help=f"Alias ({', '.join(MODELS)}; on Apple Silicon also {', '.join(QWEN_MODELS)}) or a Hugging Face repo.",
+    default=None,
+    help=f"Alias ({', '.join(MODELS)}; on Apple Silicon also {', '.join(QWEN_MODELS)}) or a Hugging Face repo. "
+    f"Default: {APPLE_GPU.model} on Apple Silicon, {NVIDIA_GPU.model} on NVIDIA and {PROCESSOR.model} on a processor.",
 )
 @click.option(
     "--device",
@@ -143,14 +143,13 @@ def _run_program(job: program.Job, log_dir: Path) -> None:
     "--batch-size",
     type=int,
     default=None,
-    help=f"Windows decoded in parallel. Default: {Settings.gpu_batch_size} on GPU, {Settings.cpu_batch_size} on CPU. "
-    "Not on MLX, which decodes one at a time.",
+    help=f"Windows decoded in parallel. Default: {NVIDIA_GPU.batch_size}. Not on MLX, which decodes one at a time.",
 )
 @click.option(
     "--beam-size",
     type=click.IntRange(min=1),
     default=None,
-    help=f"Beam search width. Default: {Settings.beam_size}; on MLX there is no beam search and only 1 is accepted.",
+    help=f"Beam search width. Default: {NVIDIA_GPU.beam_size}; on MLX there is no beam search and only 1 is accepted.",
 )
 @click.option("--vad/--no-vad", default=None, help="Trim silences before transcribing. Default: trim.")
 @click.option("--level/--no-level", default=None, help="Amplify quiet speech before transcribing. Default: amplify.")
@@ -181,7 +180,7 @@ def _run_program(job: program.Job, log_dir: Path) -> None:
     default=None,
     help="Where to write the log. Default: the state directory of the system.",
 )
-@click.option("--check", is_flag=True, help="Show the detected device and compute type, then exit.")
+@click.option("--check", is_flag=True, help="Show the machine, what would run and why, then exit.")
 @click.option(
     "--serve",
     is_flag=True,
@@ -204,7 +203,7 @@ def main(  # noqa: PLR0913
     output_path: str | None,
     output_format: str,
     language: str | None,
-    model: str,
+    model: str | None,
     device: str,
     compute_type: str,
     batch_size: int | None,

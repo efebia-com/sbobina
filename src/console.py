@@ -14,8 +14,10 @@ from typing import NoReturn
 from rich.console import Console
 from rich.markup import escape
 from rich.progress import BarColumn, Progress, TaskID, TaskProgressColumn, TextColumn, TimeElapsedColumn
+from rich.table import Table
 
 import machine
+import planning
 import session
 from segments import Segment
 
@@ -46,13 +48,54 @@ def fail(cause: str, log_file: Path | None = None) -> NoReturn:
     sys.exit(1)
 
 
-# The line telling the user what is about to happen.
+# The line telling the user what is about to happen, and what may go wrong.
 #
 # It is the first thing to ask when it is "dead slow": nine times out of ten
 # this line says `cpu` and the question has already been answered.
-def describe(resolved: machine.Backend) -> None:
+def describe(resolved: machine.Backend, plan: planning.Plan) -> None:
+    for warning in plan.warnings:
+        note(warning)
     where = resolved.gpu_name or resolved.device.upper()
-    console.print(f"[dim]backend[/] {where} · {resolved.compute_type}")
+    console.print(f"[dim]backend[/] {escape(where)} · {resolved.compute_type} · {escape(plan.model)}")
+
+
+def _gigabytes(size: int) -> str:
+    return f"{size / 1e9:.1f} GB"
+
+
+def _found(resolved: machine.Backend) -> str:
+    if resolved.device == machine.DEVICE_CPU:
+        count = resolved.processors or "an unknown number of"
+        return f"processor · {count} usable logical processors"
+    parts = [resolved.gpu_name or resolved.device.upper()]
+    if resolved.memory:
+        free = "" if resolved.free_memory is None else f" ({_gigabytes(resolved.free_memory)} free)"
+        parts.append(f"{_gigabytes(resolved.memory)} for models{free}")
+    return " · ".join(parts)
+
+
+# `--check`: the machine, what a run would use and the reason for each choice. What may go
+# wrong comes first.
+def check(resolved: machine.Backend, plan: planning.Plan) -> None:
+    for warning in plan.warnings:
+        note(warning)
+    where = plan.repo if plan.revision is None else f"{plan.repo}@{plan.revision[:8]}"
+    switches = f"vad {'on' if plan.vad else 'off'} · level {'on' if plan.level else 'off'}"
+    used = f"{plan.model} ({where}) · {resolved.compute_type} · beam {plan.beam_size} · {switches} · batch "
+    rows = [("machine", _found(resolved)), ("plan", f"{used}{plan.batch_size}")]
+    rows.append(("speed", plan.speed or "not measured for this model"))
+    table = Table.grid(padding=(0, 2))
+    table.add_column(style="dim", no_wrap=True)
+    table.add_column(overflow="fold")
+    for name, value in rows:
+        table.add_row(name, escape(value))
+    reasons = Table.grid(padding=(0, 2))
+    reasons.add_column(no_wrap=True)
+    reasons.add_column(overflow="fold")
+    for name, why in plan.reasons:
+        reasons.add_row(name, escape(why))
+    table.add_row("why", reasons)
+    console.print(table)
 
 
 # Say it *before* decoding, not after.
