@@ -8,6 +8,10 @@
 # port's own function, which is how the model was measured. Each piece is aligned as soon as
 # it is transcribed, so its segments come out while the rest of the stretch is still to do.
 #
+# With the VAD the model still hears its pieces whole, pauses included, where it is more
+# accurate than on the speech alone (docs/benchmarks.md). The VAD only decides what is kept:
+# a segment with no speech under it is dropped, which is where the model invents words.
+#
 # MLX exists on Apple Silicon only, and the VAD comes with faster_whisper, which loads
 # ctranslate2, which comes after cuda_libs.register(): hence the imports inside the functions.
 
@@ -23,7 +27,6 @@ from huggingface_hub import snapshot_download
 import machine
 from audio import RATE, silent
 from config import Checkpoint
-from engine_mlx import Timeline, speech_only
 from errors import UnsupportedOptionError
 from segments import CutShort, Decode, Heard, Spoken
 from sentences import split
@@ -109,14 +112,16 @@ def language_name(code: str) -> str:
     return LANGUAGES[code]
 
 
-# A time span of the speech alone, on the audio the speech was taken from. Both ends go by
-# the pause-free stretch the middle of the span is in, as faster-whisper does for words: a
-# word ending where the VAD cut must not end after the pause.
-def _original(timeline: Timeline | None, start: float, end: float) -> tuple[float, float]:
-    if timeline is None:
-        return start, end
-    index = timeline.get_chunk_index((start + end) / 2)
-    return timeline.get_original_time(start, index), timeline.get_original_time(end, index)
+# Where the Silero VAD hears speech in `audio`, as (start, end) in seconds. After
+# machine.ensure_available(), as everything from faster_whisper.
+def _speech_spans(audio: np.ndarray) -> list[tuple[float, float]]:
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+    return [(span["start"] / RATE, span["end"] / RATE) for span in get_speech_timestamps(audio, VadOptions())]
+
+
+def _touches(spans: list[tuple[float, float]], start: float, end: float) -> bool:
+    return any(start < last and end > first for first, last in spans)
 
 
 # The code of the first language the model names with some text to it, None when it writes
@@ -142,7 +147,7 @@ def _detect(port: Port, pieces: list[tuple[np.ndarray, float]]) -> str | None:
 
 
 def _segments(
-    port: Port, pieces: list[tuple[np.ndarray, float]], name: str, timeline: Timeline | None
+    port: Port, pieces: list[tuple[np.ndarray, float]], name: str, heard: Callable[[float, float], bool] | None
 ) -> Iterator[Spoken | CutShort]:
     def units(word: str) -> int:
         return len(port.tokenize(word, name))
@@ -153,14 +158,10 @@ def _segments(
         # The aligner counts in steps of 80 ms and can put a word a few of them past the end of
         # its piece, over the start of the next one: no word ends after the audio it was heard in.
         length = samples.size / RATE
-        times = [
-            _original(timeline, offset + min(word["start"], length), offset + min(word["end"], length))
-            for word in words
-        ]
-        start = offset if timeline is None else timeline.get_original_time(offset)
-        yield from split(said.text, units, times, start)
+        times = [(offset + min(word["start"], length), offset + min(word["end"], length)) for word in words]
+        yield from split(said.text, units, times, offset, heard)
         if said.finish_reason != _COMPLETE:
-            yield CutShort(said.finish_reason or "unknown", start)
+            yield CutShort(said.finish_reason or "unknown", offset)
 
 
 def load_port(path: str, aligner_path: str, *, compute_type: str) -> Port:
@@ -192,12 +193,19 @@ def load(path: str, aligner_path: str, *, compute_type: str, vad: bool) -> Decod
     port = load_port(path, aligner_path, compute_type=compute_type)
 
     def decode(audio: np.ndarray, language: str | None) -> tuple[Iterator[Spoken | CutShort], Heard]:
-        speech, timeline = speech_only(audio) if vad else (audio, None)
-        pieces = [(piece, offset) for piece, offset in port.split(speech) if not silent(piece)]
+        pieces = [(piece, offset) for piece, offset in port.split(audio) if not silent(piece)]
+        heard = None
+        if vad:
+            heard = partial(_touches, _speech_spans(audio))
+            # Nothing of a piece with no speech would be kept: it is not decoded at all.
+            pieces = [(piece, offset) for piece, offset in pieces if heard(offset, offset + piece.size / RATE)]
         code = language or _detect(port, pieces)
         if code is None:
             return iter(()), _Info("")
         # A generator: the work happens as the segments are read.
-        return _segments(port, pieces, language_name(code), timeline), _Info(code)
+        said = _segments(port, pieces, language_name(code), heard)
+        if heard:
+            said = (item for item in said if isinstance(item, CutShort) or heard(item.start, item.end))
+        return said, _Info(code)
 
     return decode

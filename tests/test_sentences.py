@@ -107,3 +107,26 @@ def test_a_chinese_mark_inside_a_latin_run_does_not_cut_it() -> None:
 def test_marks_alone_are_no_speech() -> None:
     assert split(" ... - ", _units, [], 0.0) == []
     assert split("", _units, [], 0.0) == []
+
+
+_SPEECH_FROM_S = 2.0
+
+
+def _from_two(_start: float, end: float) -> bool:
+    return end > _SPEECH_FROM_S
+
+
+def test_words_timed_in_the_silence_before_their_sentence_start_where_the_speech_does() -> None:
+    times = [(0.0, 0.1), (0.1, 0.2), (2.5, 3.0), (3.0, 3.5)]
+
+    said = split("Il pa amb oli.", _units, times, 0.0, _from_two)
+
+    assert said == [Sentence(2.5, 3.5, "Il pa amb oli.")]
+
+
+def test_a_sentence_whole_in_the_silence_stays_there() -> None:
+    times = [(0.0, 0.5), (2.5, 3.0)]
+
+    said = split("Grazie. Ciao.", _units, times, 0.0, _from_two)
+
+    assert said == [Sentence(0.0, 0.5, "Grazie."), Sentence(2.5, 3.0, "Ciao.")]

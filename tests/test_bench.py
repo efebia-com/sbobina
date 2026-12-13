@@ -10,12 +10,17 @@ import pytest
 from scripts.analyze import metrics, paired, repeating
 from scripts.measure import Trace, inputs, measure, pending, request
 from scripts.score import marker, read, recordings
-from scripts.streams import join, noise
+from scripts.streams import join, noise, quiet
 
 import audio
 from models import Engine
 from segments import Segment
 from tests.sounds import tone, wav_bytes
+
+
+def _samples(path: Path) -> np.ndarray:
+    with audio.open_input(path) as stream, audio.decoding(stream) as source:
+        return np.concatenate(list(source.blocks()))
 
 
 @dataclass(frozen=True)
@@ -96,6 +101,20 @@ def test_streams_preserve_whole_utterances_and_use_matched_noise(tmp_path: Path)
     np.testing.assert_array_equal(samples[: audio.RATE], tone(1))
     np.testing.assert_array_equal(samples[-audio.RATE :], tone(1))
     np.testing.assert_array_equal(noise(1, -40), noise(2, -40)[: audio.RATE])
+
+
+def test_the_quiet_copy_is_the_same_speech_twenty_decibels_down(tmp_path: Path) -> None:
+    for language in ("it_it", "en_us"):
+        (tmp_path / f"{language}.wav").write_bytes(wav_bytes(tone(1)))
+        row = json.dumps({"clip": f"{language}.wav", "text": language})
+        (tmp_path / f"{language}.jsonl").write_text((row + "\n") * 2)
+
+    quiet(tmp_path, tmp_path / "out")
+
+    refs = json.loads((tmp_path / "out" / "streams.json").read_text())
+    assert refs["en_us-quiet.wav"] == {"text": "en_us en_us", "speech_s": 3.0}
+    loud, soft = (_samples(tmp_path / "out" / f"it_it-{level}.wav") for level in ("raw", "quiet"))
+    np.testing.assert_allclose(soft, loud * 0.1, atol=0.5)
 
 
 def test_trailing_words_can_cross_the_boundary_or_start_in_the_tail() -> None:

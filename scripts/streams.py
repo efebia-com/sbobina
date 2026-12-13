@@ -12,6 +12,8 @@ from audio import RATE
 
 
 HALF_HOUR = 1800
+# 20 dB under the recording.
+QUIET_GAIN = 0.1
 MIN_CLIPS = 2
 ENDING_COUNT = 3
 
@@ -84,6 +86,22 @@ def write(path: Path, speech: np.ndarray, tail: np.ndarray | None = None) -> Non
             target.writeframesraw(tail.astype("<i2", copy=False).tobytes())
 
 
+# Every sentence of a set, half a second apart, as recorded and 20 dB quieter.
+def quiet(directory: Path, out: Path) -> None:
+    refs = {}
+    out.mkdir(parents=True, exist_ok=True)
+    pause = np.zeros(RATE // 2, dtype=np.int16)
+    for language in ("it_it", "en_us"):
+        clips, texts = zip(*utterances(directory, language), strict=True)
+        speech = np.concatenate([part for clip in clips for part in (clip, pause)])
+        softened = np.rint(speech * QUIET_GAIN).astype(np.int16)
+        for level, samples in (("raw", speech), ("quiet", softened)):
+            name = f"{language}-{level}.wav"
+            write(out / name, samples)
+            refs[name] = {"text": " ".join(texts), "speech_s": speech.size / RATE}
+    (out / "streams.json").write_text(json.dumps(refs, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
 def prepare(directory: Path, out: Path, *, tails: bool) -> None:
     refs = {}
     out.mkdir(parents=True, exist_ok=True)
@@ -110,8 +128,12 @@ def main() -> None:
     parser.add_argument("full", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--tails", action="store_true")
+    parser.add_argument("--quiet", action="store_true", help="Write the quiet speech files instead.")
     args = parser.parse_args()
-    prepare(args.full, args.out, tails=args.tails)
+    if args.quiet:
+        quiet(args.full, args.out)
+    else:
+        prepare(args.full, args.out, tails=args.tails)
 
 
 if __name__ == "__main__":

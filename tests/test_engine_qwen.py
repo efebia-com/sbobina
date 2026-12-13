@@ -169,29 +169,39 @@ def test_a_word_timed_past_the_end_of_its_piece_ends_with_the_piece(monkeypatch:
     assert _times(list(spoken)) == [(9.5, 10.0, "uno."), (10.0, 10.5, "due.")]
 
 
-# Where, in the speech alone, the VAD cut ten seconds of pause out.
-_CUT_AT_S = 5.0
+# Speech from the start to 1 s, and from 20.2 to 22 s: none in the second piece of ten.
+_SPEECH = [(0.0, 1.0), (20.2, 22.0)]
 
 
-class _Timeline:
-    def get_chunk_index(self, time: float) -> int:
-        return int(time >= _CUT_AT_S)
+def test_with_the_vad_what_is_written_where_there_is_no_speech_is_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A sentence over the speech at the start of the first piece, one in the silence after it,
+    # and a last piece whose only word touches the speech.
+    words = [_word(0.0, 0.5), _word(5.0, 5.5)]
+    port = _FakePort({0.1: _Said("detto. inventato.", segments=words), 0.2: _said("niente."), 0.3: _said("ancora.")})
+    monkeypatch.setattr(engine_qwen, "_speech_spans", lambda _audio: _SPEECH)
 
-    def get_original_time(self, time: float, chunk_index: int | None = None, *, is_end: bool = False) -> float:
-        assert not is_end
-        index = self.get_chunk_index(time) if chunk_index is None else chunk_index
-        return time + 10.0 * index
+    spoken, _heard = _decoder(monkeypatch, port, vad=True)(_audio(0.1, 0.2, 0.3), "it")
+
+    assert _times(list(spoken)) == [(0.0, 0.5, "detto."), (20.0, 20.5, "ancora.")]
+    # The piece with no speech is not decoded.
+    assert [mark for mark, _language in port.transcribed] == [0.1, 0.3]
 
 
-def test_with_the_vad_the_times_are_those_of_the_audio_with_its_pauses(monkeypatch: pytest.MonkeyPatch) -> None:
-    words = [_word(4.0, 5.0), _word(5.0, 6.0)]
-    port = _FakePort({0.1: _Said("prima dopo", segments=words)})
-    monkeypatch.setattr(engine_qwen, "speech_only", lambda audio: (audio, _Timeline()))
+def test_without_the_vad_nothing_is_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    port = _FakePort({0.1: _said("uno."), 0.2: _said("due.")})
 
-    spoken, _heard = _decoder(monkeypatch, port, vad=True)(_audio(0.1), "it")
+    spoken, _heard = _decoder(monkeypatch, port)(_audio(0.1, 0.2), "it")
 
-    # The word ending where the pause was cut ends before it, and the pause splits the two.
-    assert _times(list(spoken)) == [(4.0, 5.0, "prima"), (15.0, 16.0, "dopo")]
+    assert [item[2] for item in _times(list(spoken))] == ["uno.", "due."]
+
+
+def test_with_no_speech_at_all_no_language_is_asked_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    port = _FakePort({0.1: _said("uno.")})
+    monkeypatch.setattr(engine_qwen, "_speech_spans", lambda _audio: [])
+
+    spoken, heard = _decoder(monkeypatch, port, vad=True)(_audio(0.1), None)
+
+    assert (list(spoken), heard.language, port.listened, port.transcribed) == ([], "", [], [])
 
 
 def test_the_checkpoint_is_fetched_at_its_commit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

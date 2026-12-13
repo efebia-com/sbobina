@@ -72,6 +72,9 @@ Qwen3-ForcedAligner: a segment ends with a sentence or before a pause. The first
 downloads about 6.5 GB, both models at a fixed commit, and the process needs about 8.5 GB of
 memory (`large-v3`: about 5). On other devices it is refused.
 
+It hears the audio whole, pauses included: the VAD only drops what it writes where there is
+no speech. With `--no-vad` it can invent words on noise.
+
 It has times for German, English, Spanish, French, Italian, Portuguese, Russian, Chinese
 and Cantonese. Another language, given or detected, is refused: use a Whisper model there.
 It says nothing of how sure it is of a detected language, and it has no beam search. When

@@ -22,7 +22,7 @@ Words lost in holes are reference words in a run of eight or more with nothing a
 
 What this gives:
 
-- Apple Silicon: large-v3 replaces turbo. It is better on the sentences and the hour is a tie (3.82 both). Qwen3-ASR without VAD is better on the hour and adds words on noise. With VAD it wins on neither test. It also has times for nine languages only.
+- Apple Silicon: large-v3 replaces turbo. It is better on the sentences and the hour is a tie (3.82 both). Qwen3-ASR with VAD wins on the hour and is not worse on the sentences, but it has times for nine languages only, so it cannot be the default for any audio. It is a choice (`-m qwen3-asr-1.7b`).
 - NVIDIA: eight windows at a time beat one on the sentences, and the hour says the opposite: 140 words lost in holes against 42. large-v3 beat turbo on the sentences, and the hour says the opposite: 77 against 42. Turbo with one window at a time also loses the fewest words when holes start at five, ten or fifteen words.
 - Processor only: large-v3 was not better with an interval excluding zero on 200 sentences, and it is slower.
 
@@ -39,8 +39,9 @@ Apple M4 Pro, MLX:
 | large-v3, fp16 | on | 2.52 / 4.08 | 0.83 / 1.66 | 4.75 | 3.30 | Reference |
 | large-v3, fp16 | off | 2.44 / 4.00 | 0.81 / 1.64 | 4.61 | 3.22 | -0.08 [-0.27, +0.10] |
 | large-v3-turbo, fp16 | on | 3.02 / 4.30 | 1.00 / 1.70 | 4.84 | 3.66 | +0.36 [+0.11, +0.62] |
-| Qwen3-ASR 1.7B, fp16 | on | 3.18 / 3.55 | 1.39 / 1.47 | 5.56 | 3.36 | +0.06 [-0.29, +0.41] |
-| Qwen3-ASR 1.7B, fp16 | off | 2.76 / 3.24 | 0.94 / 1.35 | 4.41 | 3.00 | -0.30 [-0.61, +0.01] |
+| Qwen3-ASR 1.7B, fp16 | on or off | 2.76 / 3.24 | 0.94 / 1.35 | 4.41 | 3.00 | -0.30 [-0.61, +0.01] |
+
+With VAD on, Qwen3-ASR hears each piece whole and the VAD only drops the segments where it hears no speech, so the text of these sentences is the same as with VAD off. Handing it the speech alone, the pauses cut out, gave 3.36% (+0.06 [-0.29, +0.41]).
 
 GTX 1050 Ti, CTranslate2 in int8_float32 with VAD:
 
@@ -68,8 +69,7 @@ Apple M4 Pro, MLX:
 | large-v3, fp16 | on | 3.37 / 4.28 | 3.82 | Reference | 42 | 18x | 4.05 |
 | large-v3, fp16 | off | 3.38 / 4.48 | 3.93 | +0.11 [-0.56, +0.74] | 50 | 17 to 18x | 4.10 |
 | large-v3-turbo, fp16 | on | 3.14 / 4.50 | 3.82 | -0.00 [-0.74, +0.74] | 27 | 40x | 2.58 |
-| Qwen3-ASR 1.7B, fp16 | on | 3.42 / 3.65 | 3.54 | -0.29 [-0.92, +0.27] | 0 | 15 to 16x | 8.16 |
-| Qwen3-ASR 1.7B, fp16 | off | 2.65 / 3.12 | 2.88 | -0.94 [-1.58, -0.41] | 0 | 14 to 16x | 8.16 |
+| Qwen3-ASR 1.7B, fp16 | on or off | 2.65 / 3.12 | 2.88 | -0.94 [-1.58, -0.41] | 0 | 14 to 16x | 8.16 |
 
 GTX 1050 Ti, CTranslate2 in int8_float32 with VAD. Every run on this card was held to a quarter of one logical processor to keep a laptop cool, so its speeds are lower bounds.
 
@@ -87,7 +87,7 @@ Thirty minutes of speech followed by 30, 60 or 120 seconds of digital silence, o
 
 With VAD on, large-v3 on MLX added no words to any of them, and large-v3-turbo on CTranslate2 none to the 120-second tails of silence and of noise at -40 dBFS, with one window at a time and with eight.
 
-With VAD off the model writes a phrase in about every 30-second window of the tail, such as "Grazie a tutti." or "Thank you.". Qwen3-ASR without VAD added 9 to 13 words to 120 seconds of noise and none to digital silence. This is why VAD is on everywhere.
+With VAD off the model writes a phrase in about every 30-second window of the tail, such as "Grazie a tutti." or "Thank you.". Qwen3-ASR without VAD added 9 to 13 words to 120 seconds of noise and none to digital silence. With VAD it added one word, at the boundary of one of the six 120-second tails. This is why VAD is on everywhere.
 
 ## Short acknowledgements
 
@@ -103,8 +103,25 @@ The first AMI test shard for each microphone includes 2,803 matched turns with t
 | turbo, CTranslate2 | Headset (IHM) | off | 3 | 5 | 6 | 9 | 23/40 | 0 | 17 | 4 |
 | turbo, CTranslate2 | Distant (SDM) | on | 0 | 1 | 1 | 5 | 7/40 | 16 | 17 | 2 |
 | turbo, CTranslate2 | Distant (SDM) | off | 0 | 2 | 2 | 5 | 9/40 | 0 | 31 | 15 |
+| Qwen3-ASR 1.7B, MLX | Headset (IHM) | on | 0 | 8 | 0 | 10 | 18/40 | 4 | 18 | 0 |
+| Qwen3-ASR 1.7B, MLX | Headset (IHM) | off | 0 | 8 | 0 | 10 | 18/40 | 0 | 22 | 0 |
+| Qwen3-ASR 1.7B, MLX | Distant (SDM) | on | 0 | 1 | 0 | 6 | 7/40 | 16 | 17 | 0 |
+| Qwen3-ASR 1.7B, MLX | Distant (SDM) | off | 0 | 3 | 0 | 7 | 10/40 | 0 | 30 | 0 |
 
-Disabling VAD recovered up to three more turns in 40 at the price of many more invented “Thank you”. A distant microphone can also pick up other speakers. These isolated turns only test agreement with one speaker's label. Turbo ran one window at a time.
+Disabling VAD recovered up to three more turns in 40 at the price of many more invented “Thank you”. A distant microphone can also pick up other speakers. These isolated turns only test agreement with one speaker's label. Turbo ran one window at a time. Qwen3-ASR spells an “mm” as “Hmm.” or “Um.” and an “mm-hmm” as “Uh huh.”, which the score counts as errors.
+
+## Quiet speech
+
+The 100 sentences per language of the pilot set, joined with half a second of silence, as recorded and 20 dB quieter. Apple M4 Pro, VAD on, errors charged to sentences as on the hour:
+
+| Model | Recording | WER it / en (%) | Macro WER (%) | Difference from large-v3 (95% CI) | Words lost in holes |
+|---|---|---:|---:|---:|---:|
+| large-v3, fp16 | as recorded | 3.73 / 4.43 | 4.08 | Reference | 28 |
+| Qwen3-ASR 1.7B, fp16 | as recorded | 2.21 / 3.30 | 2.75 | -1.32 [-2.63, -0.36] | 0 |
+| large-v3, fp16 | 20 dB down | 2.29 / 5.34 | 3.81 | Reference | 0 |
+| Qwen3-ASR 1.7B, fp16 | 20 dB down | 2.48 / 3.82 | 3.15 | -0.66 [-1.23, -0.09] | 0 |
+
+Qwen's text with VAD was the same as without: the filter dropped no speech.
 
 ## Short Italian endings
 
@@ -189,6 +206,19 @@ done
 bench analyze "$work/streams/streams.json" "$work"/large.*.jsonl "$work"/control.*.jsonl
 bench analyze "$work/streams/streams.json" --sentences "$work/full" \
   "$work"/large.{it_it,en_us}-3600.wav.jsonl "$work"/turbo.{it_it,en_us}-3600.wav.jsonl
+```
+
+The quiet speech files, and their comparison:
+
+```bash
+bench streams "$work/pilot" "$work/quiet" --quiet
+for file in "$work"/quiet/*.wav; do
+  name=${file##*/}
+  cat "$file" | bench measure --stdin --language detect mlx large-v3 float16 1 1 vad "$work/large.$name.jsonl" "$name"
+  cat "$file" | bench measure --stdin --language detect mlx qwen3-asr-1.7b float16 1 1 vad "$work/qwen.$name.jsonl" "$name"
+done
+bench analyze "$work/quiet/streams.json" --sentences "$work/pilot" \
+  "$work"/large.{it_it,en_us}-quiet.wav.jsonl "$work"/qwen.{it_it,en_us}-quiet.wav.jsonl
 ```
 
 The first `analyze` prints one line per stream, with the words lost in holes. With `--sentences` it compares settings over the sentences of the streams: give each setting its Italian run, then its English run. The first pair is the reference. Use a new output file for every stdin run.

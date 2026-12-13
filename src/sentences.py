@@ -66,6 +66,22 @@ def _ends_sentence(word: _Word) -> bool:
     return word.text.rstrip(_CLOSERS).endswith(_SENTENCE_END)
 
 
+# The aligner can time the first words of a sentence in the silence before it, where a pause
+# would cut them off from the rest. A word with no speech under it, followed in its sentence by
+# one with speech, is given that one's start.
+def _up_to_speech(words: list[_Word], heard: Callable[[float, float], bool]) -> None:
+    early: list[_Word] = []
+    for word in words:
+        if heard(word.start, word.end):
+            for waiting in early:
+                waiting.start = waiting.end = word.start
+            early = []
+        else:
+            early.append(word)
+        if _ends_sentence(word):
+            early = []
+
+
 # The words cut where a sentence ends and before a pause.
 def _groups(words: list[_Word]) -> list[list[_Word]]:
     groups: list[list[_Word]] = []
@@ -111,7 +127,17 @@ def _sentence(words: list[_Word]) -> Sentence:
     return Sentence(words[0].start, max(words[-1].end, words[0].start), " ".join(word.text for word in words))
 
 
-# `times` are the (start, end) of the aligner's words in order. A text with no word in it,
-# marks alone, is no speech and gives nothing.
-def split(text: str, units: Callable[[str], int], times: list[tuple[float, float]], start_s: float) -> list[Sentence]:
-    return [_sentence(words) for words in _lasting(_groups(_timed(text, units, times, start_s)))]
+# `times` are the (start, end) of the aligner's words in order. `heard`, when known, says
+# whether there is speech in a span of them. A text with no word in it, marks alone, is no
+# speech and gives nothing.
+def split(
+    text: str,
+    units: Callable[[str], int],
+    times: list[tuple[float, float]],
+    start_s: float,
+    heard: Callable[[float, float], bool] | None = None,
+) -> list[Sentence]:
+    words = _timed(text, units, times, start_s)
+    if heard:
+        _up_to_speech(words, heard)
+    return [_sentence(group) for group in _lasting(_groups(words))]
