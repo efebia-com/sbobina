@@ -131,6 +131,8 @@ def test_the_cut_falls_in_the_quietest_quarter_second() -> None:
     audio[int(6.0 * RATE) : int(6.5 * RATE)] = 0
 
     assert 6.0 * RATE < quietest(audio, 4.0, 8.0) < 6.5 * RATE
+    # The same of floats, as a model gets them: none of them is taken for zero.
+    assert 6.0 * RATE < quietest(audio.astype(np.float32) / 32768, 4.0, 8.0) < 6.5 * RATE
 
 
 def test_silence_is_told_from_speech_quarter_second_by_quarter_second() -> None:

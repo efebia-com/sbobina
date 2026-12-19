@@ -8,6 +8,8 @@
 # port's own function, which is how the model was measured. Each piece is aligned as soon as
 # it is transcribed, so its segments come out while the rest of the stretch is still to do.
 #
+# A piece the port stops early on is heard again in halves (recovery.py).
+#
 # With the VAD the model still hears its pieces whole, pauses included, where it is more
 # accurate than on the speech alone (docs/benchmarks.md). The VAD only decides what is kept:
 # a segment with no speech under it is dropped, which is where the model invents words.
@@ -25,6 +27,7 @@ import numpy as np
 from huggingface_hub import snapshot_download
 
 import machine
+import recovery
 from audio import RATE, silent
 from config import QWEN_LANGUAGES, Checkpoint
 from errors import UnsupportedOptionError
@@ -133,22 +136,41 @@ def _detect(port: Port, pieces: list[tuple[np.ndarray, float]]) -> str | None:
     return None
 
 
-def _segments(
-    port: Port, pieces: list[tuple[np.ndarray, float]], name: str, heard: Callable[[float, float], bool] | None
-) -> Iterator[Spoken | CutShort]:
+# One decode of a piece starting `offset` seconds into the stretch.
+def _hear(
+    port: Port, name: str, heard: Callable[[float, float], bool] | None, samples: np.ndarray, offset: float
+) -> recovery.Take:
     def units(word: str) -> int:
         return len(port.tokenize(word, name))
 
+    said = port.transcribe(samples, language=name)
+    words = said.segments or []
+    # The aligner counts in steps of 80 ms and can put a word a few of them past the end of
+    # its piece, over the start of the next one: no word ends after the audio it was heard in.
+    length = samples.size / RATE
+    times = [(offset + min(word["start"], length), offset + min(word["end"], length)) for word in words]
+    spoken: list[Spoken] = [*split(said.text, units, times, offset, heard)]
+    timed = [
+        recovery.Timed(word["text"].casefold(), end)
+        for word, (start, end) in zip(words, times, strict=True)
+        if not heard or heard(start, end)
+    ]
+    cuts = [] if said.finish_reason == _COMPLETE else [CutShort(said.finish_reason or "unknown", offset)]
+    return recovery.Take(spoken, timed, cuts)
+
+
+def _segments(
+    port: Port, pieces: list[tuple[np.ndarray, float]], name: str, heard: Callable[[float, float], bool] | None
+) -> Iterator[Spoken | CutShort]:
+    # A half of a piece is heard again under the same rule as a piece is.
+    def worth(samples: np.ndarray, offset: float) -> bool:
+        return not silent(samples) and (not heard or heard(offset, offset + samples.size / RATE))
+
+    hear = partial(_hear, port, name, heard)
     for samples, offset in pieces:
-        said = port.transcribe(samples, language=name)
-        words = said.segments or []
-        # The aligner counts in steps of 80 ms and can put a word a few of them past the end of
-        # its piece, over the start of the next one: no word ends after the audio it was heard in.
-        length = samples.size / RATE
-        times = [(offset + min(word["start"], length), offset + min(word["end"], length)) for word in words]
-        yield from split(said.text, units, times, offset, heard)
-        if said.finish_reason != _COMPLETE:
-            yield CutShort(said.finish_reason or "unknown", offset)
+        take = recovery.hear_all(samples, offset, hear=hear, worth=worth)
+        yield from take.spoken
+        yield from take.cuts
 
 
 def load_port(path: str, aligner_path: str, *, compute_type: str) -> Port:

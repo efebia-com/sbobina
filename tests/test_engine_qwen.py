@@ -19,13 +19,13 @@ class _Said:
     finish_reason: str | None = "eos"
 
 
-def _word(start: float, end: float) -> engine_qwen.Word:
-    return {"text": "word", "start": start, "end": end}
+def _word(start: float, end: float, text: str = "word") -> engine_qwen.Word:
+    return {"text": text, "start": start, "end": end}
 
 
 # Words a second apart from the start of their piece, each half a second long.
 def _said(text: str, language: str = "Italian", finish_reason: str = "eos") -> _Said:
-    words = [_word(float(index), index + 0.5) for index in range(len(text.split()))]
+    words = [_word(float(index), index + 0.5, word.strip(".")) for index, word in enumerate(text.split())]
     return _Said(text, language, words, finish_reason)
 
 
@@ -167,6 +167,60 @@ def test_a_word_timed_past_the_end_of_its_piece_ends_with_the_piece(monkeypatch:
     spoken, _heard = _decoder(monkeypatch, port)(_audio(0.1, 0.2), "it")
 
     assert _times(list(spoken)) == [(9.5, 10.0, "uno."), (10.0, 10.5, "due.")]
+
+
+_FIRST_HALF, _SECOND_HALF = 0.1, 0.2
+
+
+# A port that stops early on a piece of ten seconds and finishes its halves, which it tells
+# from the whole by their length and first sample.
+def _cut_then_halved(whole: _Said, first: _Said, second: _Said) -> _FakePort:
+    class _Halving(_FakePort):
+        def transcribe(self, samples: np.ndarray, *, language: str) -> _Said:
+            self.transcribed.append((_mark(samples), language))
+            if samples.size == _PIECE_S * RATE:
+                return whole
+            return first if _mark(samples) == _FIRST_HALF else second
+
+    return _Halving({})
+
+
+# Ten seconds at one level, then at another, with a quiet moment between at 5 s.
+def _two_halves() -> np.ndarray:
+    audio = _audio(_FIRST_HALF)
+    audio[5 * RATE :] = _SECOND_HALF
+    audio[5 * RATE : 5 * RATE + RATE // 4] = 0
+    return audio
+
+
+def test_a_piece_cut_short_is_heard_again_in_halves_in_the_same_language(monkeypatch: pytest.MonkeyPatch) -> None:
+    port = _cut_then_halved(_said("uno", finish_reason="repetition"), _said("uno due."), _said("tre."))
+
+    spoken, _heard = _decoder(monkeypatch, port)(_two_halves(), "it")
+    items = list(spoken)
+
+    assert [(round(start, 1), text) for start, _end, text in _times(items)] == [(0.0, "uno due."), (5.1, "tre.")]
+    assert not [item for item in items if isinstance(item, CutShort)]
+    assert [language for _mark_, language in port.transcribed] == ["Italian"] * 3
+
+
+def test_with_the_vad_words_with_no_speech_under_them_do_not_make_a_second_try_better(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The first half stops early with the words there already were; the second has speech only
+    # at its start and writes its words well after it.
+    partial = _said("uno due", finish_reason="repetition")
+    late = _Said("tre quattro", segments=[_word(3.0, 3.5, "tre"), _word(4.0, 4.5, "quattro")])
+    port = _cut_then_halved(partial, partial, late)
+    monkeypatch.setattr(engine_qwen, "_speech_spans", lambda _audio: [(0.0, 3.0), (5.2, 5.4)])
+
+    spoken, _heard = _decoder(monkeypatch, port, vad=True)(_two_halves(), "it")
+    items = list(spoken)
+
+    assert [text for _start, _end, text in _times(items)] == ["uno due"]
+    assert items[-1] == CutShort("repetition", 0.0)
+    # The whole piece, then both halves: the second was heard and its words did not count.
+    assert [language for _mark_, language in port.transcribed] == ["Italian"] * 3
 
 
 # Speech from the start to 1 s, and from 20.2 to 22 s: none in the second piece of ten.

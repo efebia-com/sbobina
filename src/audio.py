@@ -150,11 +150,12 @@ class Chunk:
         return self.samples.size / RATE
 
 
-# The sample, between `low_s` and `high_s`, at the middle of the quietest window there.
+# The sample, between `low_s` and `high_s`, at the middle of the quietest window there, of
+# int16 samples or of floats.
 def quietest(samples: np.ndarray, low_s: float, high_s: float) -> int:
     window, stride = int(_WINDOW_S * RATE), int(_STRIDE_S * RATE)
     first = int(low_s * RATE)
-    region = samples[first : int(high_s * RATE)].astype(np.int64)
+    region = samples[first : int(high_s * RATE)].astype(np.float64)
     energy = np.concatenate(([0], np.cumsum(region * region)))
     starts = np.arange(0, max(region.size - window, 0) + 1, stride)
     ends = np.minimum(starts + window, region.size)

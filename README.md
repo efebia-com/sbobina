@@ -88,6 +88,15 @@ for Whisper. On other devices it is refused.
 It hears the audio whole, pauses included: the VAD only drops what it writes where there is
 no speech. With `--no-vad` it can invent words on noise.
 
+It reads pieces of up to 30 s, and the port ends one early when its text starts to repeat,
+which words said twice can also cause, or at its token budget. Such a piece is heard again in
+two halves, and a half that ends early in halves once more (at most 6 more decodes), with the
+same model and language. The new text is used only if it has the words of the partial one in
+their order but for one in ten, repetitions counted once, and reaches as far into the piece. A
+short partial text may miss up to two words, never more than a quarter of it, if the new text
+has more words. Otherwise the partial text stays. These are heuristics: a warning is left for
+each part known to be cut, and its absence does not prove that nothing is missing.
+
 It has times for German, English, Spanish, French, Italian, Portuguese, Russian, Chinese
 and Cantonese. Asked for by name, it refuses another language, given or detected: use a
 Whisper model there. When it detects the language itself (`-m` without `-l`) it says nothing
@@ -133,7 +142,7 @@ refused.
 | `language` | `language`, `probability` (null when given, or when the model says none, as `-m qwen3-asr-1.7b`), `detected` | once: at the start when given, else with the first segment |
 | `segment` | `index` (from 1), `start`, `end`, `text` | as soon as there is one |
 | `progress` | `done_s`, `total_s` (null when unknown) | after each stretch |
-| `warning` | `code` (`segment_discarded`, with `reason`; `audio_skipped`; `piece_cut_short`, with `reason` `repetition` or `length`), `message`, `at_s` | something was left out |
+| `warning` | `code` (`segment_discarded`, with `reason`; `audio_skipped`; `piece_cut_short`, with `reason` `repetition` or `length`, `at_s` being where the part still cut starts), `message`, `at_s` | something was left out |
 | `heartbeat` | | every 2 s from the start |
 | `done` | `language`, `language_probability`, `audio_s`, `elapsed_s`, `realtime`, `segments`, `discarded` | last line of a success |
 | `error` | `code`, `message` | last line of a failure |
